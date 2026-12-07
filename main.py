@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import shutil
+from pathlib import Path
 from pyrogram import idle
 from config import Config
 from core.clients import bot, assistant, voice
@@ -18,6 +19,32 @@ from helpers.version import BOT_NAME, STYLED_NAME, VERSION
 
 configure_logging()
 log = logging.getLogger('SanaXMusic')
+
+
+def _ffmpeg_ready():
+    if all(shutil.which(tool) for tool in ('ffmpeg', 'ffprobe')):
+        return True
+    if os.name == 'nt':
+        candidates = (
+            Path(os.environ.get('LOCALAPPDATA', '')) / 'Microsoft' / 'WinGet' / 'Links',
+            Path(os.environ.get('USERPROFILE', '')) / 'scoop' / 'shims',
+            Path(os.environ.get('ProgramData', '')) / 'chocolatey' / 'bin',
+            Path(os.environ.get('ProgramFiles', '')) / 'ffmpeg' / 'bin',
+            Path('C:/ffmpeg/bin'),
+        )
+        for folder in candidates:
+            if (folder / 'ffmpeg.exe').is_file() and (folder / 'ffprobe.exe').is_file():
+                os.environ['PATH'] = str(folder) + os.pathsep + os.environ.get('PATH', '')
+                return True
+    return False
+
+
+def _ffmpeg_help():
+    if os.name == 'nt':
+        return ('Install FFmpeg and run START_WINDOWS.bat again: '
+                'winget install --id Gyan.FFmpeg -e')
+    return 'Install FFmpeg first: sudo apt install -y ffmpeg'
+
 
 async def startup_notice():
     text = card(f'{STYLED_NAME} is online',
@@ -40,8 +67,8 @@ async def startup_notice():
 async def run_bot():
     Config.validate()
     banner(BOT_NAME, VERSION)
-    if not all(shutil.which(tool) for tool in ('ffmpeg', 'ffprobe')):
-        raise RuntimeError('FFmpeg and FFprobe are required before starting the bot.')
+    if not _ffmpeg_ready():
+        raise RuntimeError('FFmpeg and FFprobe are required before starting the bot. ' + _ffmpeg_help())
     for directory in ('cache', 'downloads', 'sana_cache'):
         os.makedirs(directory, exist_ok=True)
     try:
@@ -102,6 +129,11 @@ async def run_bot():
         log.info('Session closed · Until the next track')
 
 if __name__ == '__main__':
-    asyncio.get_event_loop().run_until_complete(run_bot())
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    loop.run_until_complete(run_bot())
     if updater.restart_requested.is_set() and updater.restart_python:
         os.execv(updater.restart_python, [updater.restart_python, str(updater.ROOT / 'main.py')])

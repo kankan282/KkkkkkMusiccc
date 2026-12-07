@@ -27,6 +27,11 @@ Python 3.11 · Pyrofork · PyTgCalls 3.x · FFmpeg · MongoDB · Railway-ready D
 
 📖 Full Hinglish guide & BotFather commands: **[SETUP_GUIDE.md](SETUP_GUIDE.md)** · Railway notes: **[RAILWAY.md](RAILWAY.md)**
 
+## 🪟 Run on Windows (local)
+1. Install **Python 3.11 (64-bit)** — `tgcrypto` has no wheels for 3.12+.
+2. Double-click **`START_WINDOWS.bat`**. It creates `.venv`, installs `requirements.txt`, offers to install FFmpeg via winget when missing, then starts the bot.
+3. Run only **one** instance per bot token / assistant session. Stop the Railway service before running locally, otherwise Telegram revokes the duplicated session.
+
 ## 🧪 Tests
 ```bash
 pip install -r requirements.txt
