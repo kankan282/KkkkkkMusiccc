@@ -153,6 +153,12 @@ async def voicecheck(client, message):
                 runtime = None
             if runtime:
                 detail = f'yt-dlp {version} · JS {runtime}'
+                try:
+                    from helpers.youtube import _ffmpeg_available
+                    if not _ffmpeg_available():
+                        detail += ' · no ffmpeg (raw audio)'
+                except Exception:
+                    pass
                 if getattr(Config, 'YT_COOKIES_FILE', ''):
                     detail += ' · cookies'
                 if getattr(Config, 'YT_PROXY', ''):

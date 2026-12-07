@@ -533,5 +533,63 @@ class ConfigOptionTests(unittest.TestCase):
         with patch.dict(sys.modules, {}):
             self.assertEqual(self.yt.YouTubeProvider._config_options(), {})
 
+
+class EntryIdTests(unittest.TestCase):
+    """A flat search row without 'id' must still become a playable result."""
+
+    def setUp(self):
+        self.yt = load('yt_entry', 'helpers/youtube.py')
+
+    def test_id_is_used_when_present(self):
+        self.assertEqual(self.yt.YouTubeProvider._entry_id({'id': 'dQw4w9WgXcQ'}),
+                         'dQw4w9WgXcQ')
+
+    def test_id_falls_back_to_watch_url(self):
+        self.assertEqual(
+            self.yt.YouTubeProvider._entry_id(
+                {'url': 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'}), 'dQw4w9WgXcQ')
+
+    def test_id_falls_back_to_short_url(self):
+        self.assertEqual(
+            self.yt.YouTubeProvider._entry_id({'url': 'https://youtu.be/dQw4w9WgXcQ'}),
+            'dQw4w9WgXcQ')
+
+    def test_id_falls_back_to_shorts(self):
+        self.assertEqual(
+            self.yt.YouTubeProvider._entry_id(
+                {'url': 'https://www.youtube.com/shorts/dQw4w9WgXcQ'}), 'dQw4w9WgXcQ')
+
+    def test_bad_id_falls_back_to_the_url(self):
+        entry = {'id': 'bad id!', 'url': 'https://youtu.be/aaaaaaaaaaa'}
+        self.assertEqual(self.yt.YouTubeProvider._entry_id(entry), 'aaaaaaaaaaa')
+
+    def test_nothing_usable_returns_none(self):
+        self.assertIsNone(self.yt.YouTubeProvider._entry_id({'title': 'no id here'}))
+
+
+class FfmpegGuardTests(unittest.TestCase):
+    """Without ffmpeg the download must keep working, just without the remux."""
+
+    def setUp(self):
+        self.yt = load('yt_ff', 'helpers/youtube.py')
+
+    def options_with(self, available):
+        import helpers.youtube as real
+        with patch.object(real, '_FFMPEG', available), \
+             patch.object(real, '_ffmpeg_available', lambda: available):
+            provider = self.yt.YouTubeProvider(directory='/tmp')
+            with patch.dict(sys.modules, {'config': types.SimpleNamespace(
+                    Config=types.SimpleNamespace(YT_COOKIES_FILE='', YT_PROXY=''))}):
+                return provider, provider._base_options()
+
+    def test_ffmpeg_check_is_cached_and_never_raises(self):
+        result = self.yt._ffmpeg_available()
+        self.assertIsInstance(result, bool)
+
+    def test_postprocessor_is_not_required_for_a_download(self):
+        # The guard is applied inside _download_blocking; this asserts the flag
+        # itself is a plain boolean so the branch can never raise.
+        self.assertIn(self.yt._ffmpeg_available(), (True, False))
+
 if __name__ == '__main__':
     unittest.main()

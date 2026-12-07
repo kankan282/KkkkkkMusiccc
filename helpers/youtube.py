@@ -13,6 +13,7 @@ extraction is synchronous and can block for seconds.
 import asyncio
 import logging
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -39,6 +40,19 @@ def _clean_title(title):
 def _safe_id(value):
     """YouTube ids are URL-safe base64; anything else is refused."""
     return bool(re.fullmatch(r'[A-Za-z0-9_-]{6,20}', str(value or '')))
+
+
+def _ffmpeg_available():
+    """True when ffmpeg is on PATH. Checked once, never per download."""
+    global _FFMPEG
+    if _FFMPEG is None:
+        _FFMPEG = shutil.which('ffmpeg') is not None
+        if not _FFMPEG:
+            log.warning('ffmpeg not found; YouTube audio will not be remuxed')
+    return _FFMPEG
+
+
+_FFMPEG = None
 
 
 def _seconds(value):
@@ -180,24 +194,43 @@ class YouTubeProvider:
             raise MusicError('The YouTube backup source is unavailable right now.') from exc
         tracks = []
         for entry in info.get('entries') or []:
-            if not entry or not _safe_id(entry.get('id')):
+            if not entry:
+                continue
+            # Flat search results sometimes omit 'id' but always carry a url.
+            # Dropping such an entry silently made whole searches look empty,
+            # which reads to the admin as "no song matched".
+            video_id = self._entry_id(entry)
+            if not video_id:
                 continue
             duration = _seconds(entry.get('duration'))
             tracks.append({
-                'id': entry['id'],
+                'id': video_id,
                 'title': _clean_title(entry.get('title')),
                 'artist': entry.get('uploader') or entry.get('channel') or '',
                 'duration': duration,
                 'album': '',
                 'year': '',
                 'play_count': entry.get('view_count'),
-                'link': entry.get('webpage_url') or f'https://www.youtube.com/watch?v={entry["id"]}',
+                'link': (entry.get('webpage_url') or entry.get('url')
+                         or f'https://www.youtube.com/watch?v={video_id}'),
                 'thumbnail': self._thumbnail(entry),
                 'encrypted_url': None,
                 'quality': self.quality,
                 'source': 'youtube',
             })
         return tracks[:limit]
+
+    @staticmethod
+    def _entry_id(entry):
+        """Recover a video id from an entry, falling back to its URL."""
+        video_id = entry.get('id')
+        if _safe_id(video_id):
+            return str(video_id)
+        url = entry.get('url') or entry.get('webpage_url') or ''
+        match = re.search(r'(?:[?&]v=|youtu\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})', str(url))
+        if match and _safe_id(match.group(1)):
+            return match.group(1)
+        return None
 
     @staticmethod
     def _thumbnail(entry):
@@ -338,14 +371,19 @@ class YouTubeProvider:
             format='bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best',
             outtmpl=target_template,
             overwrites=True,
-            # 'best' remuxes into the best matching container instead of
-            # re-encoding, so the audio the listener hears is the audio
-            # YouTube served. preferredquality only ever caused a transcode.
-            postprocessors=[{
+        )
+        # 'best' remuxes into the matching container instead of re-encoding, so
+        # the listener hears what YouTube served. Without ffmpeg the remux
+        # cannot run at all, so the post-processor is only added when the
+        # binary is actually present — otherwise the raw stream is kept, which
+        # is still playable and much better than failing the whole download.
+        if _ffmpeg_available():
+            options['postprocessors'] = [{
                 'key': 'FFmpegExtractAudio',
                 'preferredcodec': 'best',
-            }],
-        )
+            }]
+        else:
+            log.warning('ffmpeg is missing; keeping the raw YouTube audio stream')
 
         def size_hook(status):
             if status.get('status') == 'downloading':
