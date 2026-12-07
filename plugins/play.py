@@ -13,7 +13,7 @@ from helpers.api import resolve_audio
 from helpers.catalog import MusicError
 from helpers.media import validate_audio
 from helpers.assistant_join import ensure_assistant_joined
-from helpers.player import controls
+from helpers.player import PLAY_ADMIN_ONLY, controls, is_dj
 from helpers.style import track_card
 from helpers.identity import is_owner, selection_name
 from helpers.artwork import artwork_for, background_notice
@@ -27,16 +27,28 @@ log = logging.getLogger(__name__)
 async def play_command(client, message):
     await play_request(client, message)
 
-async def play_request(client, message, query=None, requester=None):
+async def play_request(client, message, query=None, requester=None, chosen=None):
     chat_id = message.chat.id
     version = request_versions[chat_id]
+    # Every entry point (command, search pick, queue reorder) passes through
+    # here, so the admin gate lives here rather than in each handler.
+    user = requester or message.from_user
+    if not await can_start_playback(client, chat_id, user):
+        return await message.reply_text(PLAY_ADMIN_ONLY)
     # Preserve request order without delaying pause, skip, stop or stream-end events.
     async with request_locks[chat_id]:
         if version != request_versions[chat_id]:
             return
-        await prepare_request(client, message, query, requester, version)
+        await prepare_request(client, message, query, requester, version, chosen)
 
-async def prepare_request(client, message, query, requester, version):
+
+async def can_start_playback(client, chat_id, user):
+    """Group admins (and the configured owner) start songs; nobody else."""
+    if not user:
+        return False
+    return await is_dj(client, chat_id, user)
+
+async def prepare_request(client, message, query, requester, version, chosen=None):
     chat_id = message.chat.id
     user = requester or message.from_user
     if not user:
@@ -78,7 +90,8 @@ async def prepare_request(client, message, query, requester, version):
             duration = f'{seconds // 60}:{seconds % 60:02d}'
             link, thumbnail = '', 'assets/lounge.jpg'
         else:
-            path, title, duration, link, thumbnail = await resolve_audio(query or ' '.join(message.command[1:]))
+            path, title, duration, link, thumbnail = await resolve_audio(
+                query or ' '.join(message.command[1:]), chosen=chosen)
         stream = MediaStream(str(path), video_flags=MediaStream.Flags.IGNORE,
                              audio_parameters=AudioQuality.STUDIO)
         async with chat_locks[chat_id]:

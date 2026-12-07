@@ -49,8 +49,9 @@ PAGES = {
                '<blockquote expandable><b>Your first session</b>\n'
                '1. Add the bot to your group.\n2. Give it the permissions needed to manage voice chats and invite the assistant.\n'
                '3. Open a voice chat and send /play.\n4. Join the voice chat to listen on your phone or computer.</blockquote>'),
-    'controls': ('02 · The player', '<blockquote>/pause · /resume\n/skip · /stop</blockquote>\n'
-                 'Group admins control the room. Everyone can request music and view the queue.\n\n'
+    'controls': ('02 · The player', '<blockquote>/play · /search\n/pause · /resume · /skip · /stop</blockquote>\n'
+                 'Only group admins can start music or change playback. '
+                 'Everyone can view the queue and see what is playing.\n\n'
                  '<b>/now</b> — current selection\n<b>/queue</b> — what comes next\n'
                  '<b>/next</b> — skip to the next song\n<b>/end</b> — close the session, just like /stop'),
     'queue': ('03 · Curate your queue', '<blockquote>/shuffle\n/repeat off | one | all</blockquote>\n'

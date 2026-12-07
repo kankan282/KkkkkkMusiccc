@@ -180,11 +180,15 @@ class MusicClient:
         wanted, _ = cls.intent(query)
         if not wanted:
             return True
+        title_words = cls.words(cls.base_title(track.get("title", "")))
+        # An exact title the user typed by name is always the right song, even
+        # when the query also carries a year or artist the metadata lacks.
+        if wanted and wanted <= title_words:
+            return True
         # At least half of the query must be explained, and for a multi-word
         # query the title itself must carry the song name — not just the album.
         if cls.coverage(track, wanted) < cls.MIN_COVERAGE:
             return False
-        title_words = cls.words(cls.base_title(track.get("title", "")))
         return bool(title_words & wanted)
 
     async def search(self, query, limit=5, strict=False):

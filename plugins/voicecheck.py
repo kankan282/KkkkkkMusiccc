@@ -122,6 +122,7 @@ async def voicecheck(client, message):
     lines.append(f'{READY if Config.MUSIC_QUALITY >= 320 else UNKNOWN} '
                  f'Download quality: {Config.MUSIC_QUALITY} kbps · '
                  f'stream: {STREAM_RATE // 1000} kHz stereo')
+    lines.append(f'{READY} Who can start songs: group admins only (and the owner)')
 
     text = card('Voice chat check',
                 '\n'.join(lines),
