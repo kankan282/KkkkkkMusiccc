@@ -79,7 +79,8 @@ async def prepare_request(client, message, query, requester, version):
             link, thumbnail = '', 'assets/lounge.jpg'
         else:
             path, title, duration, link, thumbnail = await resolve_audio(query or ' '.join(message.command[1:]))
-        stream = MediaStream(str(path), video_flags=MediaStream.Flags.IGNORE, audio_parameters=AudioQuality.HIGH)
+        stream = MediaStream(str(path), video_flags=MediaStream.Flags.IGNORE,
+                             audio_parameters=AudioQuality.STUDIO)
         async with chat_locks[chat_id]:
             if version != request_versions[chat_id]:
                 return await status.edit('◇ Request cancelled. The session was stopped.')

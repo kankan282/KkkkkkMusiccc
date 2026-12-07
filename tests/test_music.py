@@ -165,3 +165,69 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class QualityChainTests(unittest.IsolatedAsyncioTestCase):
+    """320 kbps must actually reach the CDN URL, not stay in metadata."""
+
+    def envelope(self, url):
+        return base64.b64encode(DES.new(b'38346591', DES.MODE_ECB).encrypt(pad(url.encode(), 8))).decode()
+
+    def test_progressive_p_suffix_is_rewritten(self):
+        # Real JioSaavn CDN shape: '_96_p.mp4'. The old regex required '_96.mp4',
+        # so every track silently played at the provider default quality.
+        url = MusicClient.media_url(self.envelope('https://aac.saavncdn.com/123/a_96_p.mp4'), 320)
+        self.assertTrue(url.endswith('_320_p.mp4'), url)
+
+    def test_plain_suffix_still_rewritten(self):
+        url = MusicClient.media_url(self.envelope('https://aac.saavncdn.com/123/a_96.mp4'), 320)
+        self.assertTrue(url.endswith('_320.mp4'), url)
+
+    def test_lower_quality_request(self):
+        url = MusicClient.media_url(self.envelope('https://aac.saavncdn.com/123/a_320_p.mp4'), 160)
+        self.assertTrue(url.endswith('_160_p.mp4'), url)
+
+    def test_unknown_shape_is_left_alone(self):
+        url = MusicClient.media_url(self.envelope('https://aac.saavncdn.com/123/a_master.mp4'), 320)
+        self.assertTrue(url.endswith('a_master.mp4'), url)
+
+
+class RelevanceTests(unittest.IsolatedAsyncioTestCase):
+    """A query with no real match must raise, never play an unrelated song."""
+
+    async def asyncSetUp(self):
+        import tempfile
+        self.temp = tempfile.TemporaryDirectory()
+        self.client = MusicClient(self.temp.name)
+        fixture = Path(__file__).parent / 'fixtures' / 'dilbar_search.json'
+        self.client.request = AsyncMock(return_value=json.loads(fixture.read_text()))
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        self.temp.cleanup()
+
+    async def test_unrelated_query_is_refused_not_guessed(self):
+        # Before this gate, 'kesariya' resolved to 'Dilbar' and played it.
+        for query in ('kesariya', 'tum hi ho', 'shape of you', 'blinding lights'):
+            with self.subTest(query=query):
+                with self.assertRaises(MusicError) as caught:
+                    await self.client.resolve(query)
+                self.assertIn('No song matched', str(caught.exception))
+
+    async def test_album_words_cannot_fake_a_match(self):
+        # 'Pehli Pehli Baar Mohabbat' sits on an album called 'Dilbar Remix';
+        # that must not make it a result for 'dilbar 1999'.
+        for track in await self.client.search('dilbar 1999', 5):
+            self.assertIn('dilbar', track['title'].casefold())
+
+    async def test_real_query_still_resolves(self):
+        for query, expected in (('dilbar', 'wOTPo9Mc'),
+                                ('dilbar 1999', '9cCPZgWV'),
+                                ('dilbar remix', 'r_Bx8bxm')):
+            with self.subTest(query=query):
+                self.assertEqual((await self.client.resolve(query))['id'], expected)
+
+    async def test_search_still_offers_choices(self):
+        # /search must stay permissive: the user picks, so no strict gate here.
+        tracks = await self.client.search('kesariya', 5)
+        self.assertTrue(tracks)
