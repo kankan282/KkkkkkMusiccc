@@ -30,17 +30,23 @@ async def main():
     runtime = YouTubeProvider.js_runtime()
     print(f'JS runtime: {runtime or "NONE — some videos will fail"}')
 
-    # Piped is the first source; prove at least one instance answers.
+    # Every route is probed so the output shows exactly what works from here.
     from helpers.piped import PipedProvider
-    provider = PipedProvider()
+    from helpers.cobalt import CobaltProvider
+
+    piped = PipedProvider()
     try:
-        live = await provider.healthcheck()
-        if live:
-            print(f'Piped: {live} reachable')
-        else:
-            print('Piped: NO INSTANCE REACHABLE — falling back to yt-dlp')
+        live = await piped.healthcheck()
+        print(f'Piped : {live or "NO INSTANCE REACHABLE"}')
     finally:
-        await provider.close()
+        await piped.close()
+
+    cobalt = CobaltProvider()
+    try:
+        live = await cobalt.healthcheck()
+        print(f'cobalt: {live or "NO INSTANCE REACHABLE"}')
+    finally:
+        await cobalt.close()
 
     from config import Config
     print(f'MUSIC_SOURCE: {getattr(Config, "MUSIC_SOURCE", "youtube")}')
@@ -49,7 +55,15 @@ async def main():
     if getattr(Config, 'YT_PROXY', ''):
         print(f'proxy: {Config.YT_PROXY}')
 
+    from helpers.saavn_api import SaavnApiProvider
     from helpers.media import probe_audio
+
+    saavn = SaavnApiProvider()
+    try:
+        live = await saavn.healthcheck()
+        print(f'saavn : {live or "UNREACHABLE"}')
+    finally:
+        await saavn.close()
 
     query = ' '.join(sys.argv[1:]) or 'kesariya arjit singh'
     with tempfile.TemporaryDirectory(prefix='sana-youtube-check-') as scratch:

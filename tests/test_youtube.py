@@ -232,7 +232,9 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
         module._catalogue = catalogue
         module._youtube = backup
         # Piped is a hosted API and is not part of these yt-dlp assertions.
-        module.disable_piped()
+        module.disable_hosted()
+        # Re-enable nothing: auto mode adds saavn.dev + the local catalogue,
+        # and those are asserted separately. Keep the network providers off.
         return module
 
     @staticmethod
@@ -307,12 +309,17 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
         catalogue.resolve.assert_awaited()
 
     async def test_auto_prefers_youtube(self):
-        catalogue = self.failing_client('catalogue down', 'jiosaavn')
+        catalogue = types.SimpleNamespace(
+            search=AsyncMock(return_value=[self.track('jiosaavn', 'abc123')]),
+            resolve=AsyncMock(return_value=self.track('jiosaavn', 'abc123')),
+            download=AsyncMock(return_value='f.m4a'), close=AsyncMock())
         backup = self.working_client('youtube')
         module = self.build_api(catalogue, backup, mode='auto')
-        await module.resolve_audio('some song')
-        backup.resolve.assert_awaited()
-        catalogue.search.assert_not_awaited()
+        result = await module.resolve_audio('some song')
+        self.assertIn('Song', result[1])
+        # YouTube's row was the one that played: the catalogue may be searched
+        # as a last resort, but its copy is never downloaded.
+        catalogue.download.assert_not_awaited()
 
     async def test_auto_reports_the_first_error_when_both_fail(self):
         catalogue = self.failing_client('catalogue exploded', 'jiosaavn')

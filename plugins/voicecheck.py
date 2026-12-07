@@ -39,22 +39,32 @@ def _source_lines():
     if MODE in ('jiosaavn',):
         return [f'{READY} Music source: the catalogue only']
 
-    # Piped: a hosted YouTube API. Nothing to install, so it is the first try.
+    # Hosted APIs: nothing to install, and each fails differently, so they are
+    # all reported separately. A count of zero is the useful signal.
     hosted = 0
-    try:
-        from helpers.api import piped
-        provider = piped() if MODE in ('youtube', 'auto', 'piped') else None
-        if provider is not None:
-            hosted = len(provider.instances)
-    except Exception:
-        provider = None
     if MODE in ('youtube', 'auto', 'piped'):
-        if hosted:
-            lines.append(f'{READY} Music source: YouTube via Piped '
-                         f'({hosted} API instances)')
-        elif MODE == 'piped':
-            lines.append(f'{BROKEN} Music source: Piped is configured but no instance '
-                         'could be prepared. Nothing can play.')
+        try:
+            from helpers.api import piped
+            provider = piped()
+            if provider is not None:
+                hosted = len(provider.instances)
+                lines.append(f'{READY} YouTube route 1: Piped '
+                             f'({hosted} API instances)')
+        except Exception:
+            pass
+        if not hosted and MODE == 'piped':
+            lines.append(f'{BROKEN} Piped is configured but no instance could be '
+                         'prepared. Nothing can play.')
+
+    if MODE in ('youtube', 'auto', 'cobalt'):
+        try:
+            from helpers.api import cobalt
+            downloader = cobalt()
+            if downloader is not None:
+                lines.append(f'{READY} YouTube route 2: cobalt '
+                             f'({len(downloader.instances)} API instances)')
+        except Exception:
+            pass
 
     # yt-dlp: the local extractor, used as a fallback or on its own.
     if MODE in ('youtube', 'auto', 'ytdlp'):
@@ -86,8 +96,17 @@ def _source_lines():
             lines.append(f'{BROKEN} Music source: YouTube is configured but neither Piped '
                          'nor yt-dlp is available. Nothing can play.')
 
+    if MODE in ('auto', 'saavnapi'):
+        try:
+            from helpers.api import saavnapi
+            hosted_catalogue = saavnapi()
+            if hosted_catalogue is not None:
+                lines.append(f'{READY} Fallback catalogue: saavn.dev '
+                             f'({hosted_catalogue.base_url})')
+        except Exception:
+            pass
     if MODE == 'auto':
-        lines.append(f'{READY} Fallback: the catalogue')
+        lines.append(f'{READY} Last resort: the local catalogue')
     return lines or [f'{QUESTION} Music sources: none configured']
 
 
