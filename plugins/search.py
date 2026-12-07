@@ -8,7 +8,7 @@ from pyrogram import filters
 from pyrogram.enums import ParseMode
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from core.clients import bot
-from helpers.api import provider, youtube
+from helpers.api import search_songs
 from helpers.player import PLAY_ADMIN_ONLY, is_dj
 from helpers.catalog import MusicError
 from plugins.play import play_request
@@ -17,32 +17,13 @@ choices = {}
 
 
 async def find_songs(query, limit=5):
-    """Search the catalogue, then top the list up from YouTube.
+    """Search whichever sources this deployment is configured to use.
 
-    The backup is only consulted when the catalogue comes up short, so the
-    common case stays a single fast request. Picks remember their source, and
-    are downloaded from exactly there later.
+    In YouTube-only mode this is one YouTube request. In ``auto`` mode the
+    catalogue tops up only when YouTube comes up short. Picks remember their
+    source and are downloaded from exactly there later.
     """
-    tracks = []
-    catalogue_error = None
-    try:
-        tracks = await provider.search(query, limit)
-    except MusicError as exc:
-        catalogue_error = exc
-    if len(tracks) < limit:
-        backup = youtube()
-        if backup is not None:
-            try:
-                for track in await backup.search(query, limit - len(tracks)):
-                    if all(t['id'] != track['id'] for t in tracks):
-                        tracks.append(track)
-            except MusicError as exc:
-                # Keep whatever the catalogue returned rather than failing.
-                if not tracks and catalogue_error is None:
-                    catalogue_error = exc
-    if not tracks and catalogue_error is not None:
-        raise catalogue_error
-    return tracks[:limit]
+    return await search_songs(query, limit)
 
 
 @bot.on_message(filters.command('search') & filters.group)
@@ -68,7 +49,12 @@ async def search(client, message):
     lines = []
     buttons = []
     for index, track in enumerate(tracks):
-        badge = ' · <i>YouTube</i>' if track.get('source') == 'youtube' else ''
+        # Only label the exception: when everything is YouTube a badge on
+        # every row is noise, so mark the catalogue rows instead.
+        sources = {t.get('source') for t in tracks}
+        badge = ''
+        if len(sources) > 1:
+            badge = ' · <i>YouTube</i>' if track.get('source') == 'youtube' else ' · <i>catalogue</i>'
         lines.append(f"<b>{index+1:02d} · {escape(track['title'][:100])}</b>{badge}\n{escape(track['artist'][:80])} · {track['duration']//60}:{track['duration']%60:02d}")
         buttons.append([InlineKeyboardButton(f"{index+1}. {track['title'][:50]}", callback_data=f'music_pick:{token}:{index}')])
     await message.reply_text(card('Owner’s record collection' if is_owner(message.from_user) else 'Find your next favourite', '\n\n'.join(lines), '<i>Your selection stays open for five minutes.</i>'), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(buttons))

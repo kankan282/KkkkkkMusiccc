@@ -96,16 +96,18 @@ class ResolveAudioLockTests(unittest.IsolatedAsyncioTestCase):
         provider = types.SimpleNamespace(
             resolve=AsyncMock(return_value={'id': 'wOTPo9Mc', 'title': 'Dilbar Dilbar',
                                             'duration': 100, 'link': '', 'thumbnail': '',
-                                            'quality': 320}),
+                                            'quality': 320, 'source': 'jiosaavn'}),
             download=AsyncMock(return_value='f.m4a'),
             close=AsyncMock())
+        provider.source_name = 'jiosaavn'
         real_api = Path(__file__).resolve().parents[1] / 'helpers/api.py'
         # Load the real helpers.catalog first, then swap only the provider
         # factory so the module under test sees the genuine MusicError class.
         import helpers.catalog as real_catalog
         fake = {
             'config': types.SimpleNamespace(Config=types.SimpleNamespace(
-                MUSIC_QUALITY=320, MAX_DOWNLOAD_MB=40, MAX_TRACK_MINUTES=30)),
+                MUSIC_QUALITY=320, MAX_DOWNLOAD_MB=40, MAX_TRACK_MINUTES=30,
+                MUSIC_SOURCE='jiosaavn')),
             'helpers.catalog': types.SimpleNamespace(
                 MusicClient=lambda **k: provider,
                 MusicError=real_catalog.MusicError),
@@ -113,10 +115,12 @@ class ResolveAudioLockTests(unittest.IsolatedAsyncioTestCase):
                 probe_audio=AsyncMock(return_value={'duration': 100, 'bitrate': 320000,
                                                     'sample_rate': 48000, 'channels': 2})),
         }
-        spec = importlib.util.spec_from_file_location('api_lock', real_api)
-        module = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, fake):
+            spec = importlib.util.spec_from_file_location('api_lock', real_api)
+            module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            await module.resolve_audio('some search text', chosen={'id': 'wOTPo9Mc'})
-        # Exact id, never the human text.
+            # A pick is downloaded by id on the source it came from, never by
+            # the human text that produced it.
+            await module.resolve_audio('some search text',
+                                      chosen={'id': 'wOTPo9Mc', 'source': 'jiosaavn'})
         provider.resolve.assert_awaited_once_with('track:wOTPo9Mc')

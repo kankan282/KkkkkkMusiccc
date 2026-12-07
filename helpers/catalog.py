@@ -24,6 +24,8 @@ class DownloadError(MusicError):
 
 class MusicClient:
     endpoint = "https://www.jiosaavn.com/api.php"
+    # Identifies this provider in track dicts and in /search picks.
+    source_name = "jiosaavn"
 
     def __init__(self, directory="downloads", quality=320, max_mb=40):
         self.directory = Path(directory)
@@ -91,6 +93,7 @@ class MusicClient:
             "thumbnail": (item.get("image") or "").replace("150x150", "500x500"),
             "encrypted_url": info.get("encrypted_media_url") or item.get("encrypted_media_url"),
             "quality": 320 if str(info.get("320kbps", "false")).lower() == "true" else 160,
+            "source": "jiosaavn",
         }
 
     # Words that describe a *variant* of a song rather than the song itself.

@@ -91,6 +91,15 @@ class Config:
     if MUSIC_QUALITY not in (96, 160, 320):
         MUSIC_QUALITY = 320
 
+    # Where audio comes from. 'youtube' is the default: it carries the widest
+    # catalogue, so the song a member asks for almost always exists.
+    # 'jiosaavn' keeps the old fast catalogue, and 'auto' asks YouTube first
+    # and then the catalogue.
+    MUSIC_SOURCE = _clean(os.getenv("MUSIC_SOURCE")) or "youtube"
+    if MUSIC_SOURCE.strip().lower() not in ("youtube", "jiosaavn", "auto"):
+        MUSIC_SOURCE = "youtube"
+    MUSIC_SOURCE = MUSIC_SOURCE.strip().lower()
+
     @classmethod
     def missing_required(cls):
         required = ("API_ID", "API_HASH", "BOT_TOKEN", "STRING_SESSION", "MONGO_URL", "OWNER_ID")

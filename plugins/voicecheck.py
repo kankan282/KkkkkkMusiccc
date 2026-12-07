@@ -137,19 +137,40 @@ async def voicecheck(client, message):
     lines.append(f'{READY if Config.MUSIC_QUALITY >= 320 else QUESTION} '
                  f'Download quality: {Config.MUSIC_QUALITY} kbps · '
                  f'stream: {STREAM_RATE // 1000} kHz stereo')
-    # Sources: the catalogue is the main one, YouTube keeps the long tail playable.
+    # Sources: report exactly what this deployment will use, in order.
     try:
-        from helpers.api import youtube as backup_source
+        from helpers.api import MODE
         import yt_dlp
         version = yt_dlp.version.__version__
     except Exception:
-        backup_source, version = None, None
-    backup = backup_source() if callable(backup_source) else None
-    if backup is not None:
-        lines.append(f'{READY} Music sources: catalogue + YouTube backup (yt-dlp {version})')
+        MODE, version = 'jiosaavn', None
+    if MODE == 'youtube':
+        if version:
+            try:
+                from helpers.youtube import YouTubeProvider
+                runtime = YouTubeProvider.js_runtime()
+            except Exception:
+                runtime = None
+            if runtime:
+                lines.append(f'{READY} Music source: YouTube only '
+                             f'(yt-dlp {version} · JS {runtime})')
+            else:
+                lines.append(f'{QUESTION} Music source: YouTube only '
+                             f'(yt-dlp {version}) but no JS runtime — some videos '
+                             'may fail. Redeploy so the image installs Deno.')
+        else:
+            lines.append(f'{BROKEN} Music source: YouTube is configured but yt-dlp is '
+                         'not installed. Nothing can play. Set MUSIC_SOURCE=jiosaavn '
+                         'or redeploy with the new requirements.txt.')
+    elif MODE == 'auto':
+        if version:
+            lines.append(f'{READY} Music sources: YouTube, then the catalogue '
+                         f'(yt-dlp {version})')
+        else:
+            lines.append(f'{QUESTION} Music sources: the catalogue only — yt-dlp is '
+                         'missing, so the YouTube half is unavailable.')
     else:
-        lines.append(f'{QUESTION} Music sources: catalogue only — the YouTube backup '
-                     'is not installed. Songs the catalogue misses cannot play.')
+        lines.append(f'{READY} Music source: the catalogue only')
     lines.append(f'{READY} Who can start songs: group admins only (and the owner)')
 
     text = card('Voice chat check',
