@@ -17,29 +17,48 @@ BROKEN = '❌'
 UNKNOWN = '❓'
 
 
-def _admin_line(label, member, required):
+def _account(label, user_id=None, username=None):
+    """Name the account so the user knows exactly whom to add."""
+    bits = [f'<b>{label}</b>']
+    if username:
+        bits.append(f'@{username}')
+    if user_id:
+        bits.append(f'<code>{user_id}</code>')
+    if not username and not user_id:
+        bits.append('<i>(identity not loaded yet — restart the bot)</i>')
+    return ' · '.join(bits)
+
+
+def _admin_line(label, member, required, user_id=None, username=None):
     """Render one account's admin/fix line."""
+    who = _account(label, user_id, username)
     if member is None:
-        return f'{UNKNOWN} <b>{label}</b> · membership unknown — add this account to the group.'
+        if username:
+            hint = f'Add @{username} to the group'
+        elif user_id:
+            hint = f'Add account <code>{user_id}</code> to the group'
+        else:
+            hint = 'Restart the bot so it can report which account to add'
+        return f'{UNKNOWN} {who} · not in this group.\n   ↳ {hint}'
     status = getattr(member, 'status', None)
     if status == ChatMemberStatus.BANNED:
-        return f'{BROKEN} <b>{label}</b> · banned — unban this account.'
+        return f'{BROKEN} {who} · banned — unban this account.'
     if status == ChatMemberStatus.OWNER:
-        return f'{READY} <b>{label}</b> · owner'
+        return f'{READY} {who} · owner'
     if status == ChatMemberStatus.ADMINISTRATOR:
         privileges = getattr(member, 'privileges', None)
         can_manage = bool(privileges and getattr(privileges, 'can_manage_video_chats', False))
         can_invite = bool(privileges and getattr(privileges, 'can_invite_users', False))
         if required == 'voice' and not can_manage:
-            return f'{BROKEN} <b>{label}</b> · admin without “Manage Video Chats”.'
+            return f'{BROKEN} {who} · admin without “Manage Video Chats”.'
         if required == 'invite' and not can_invite:
-            return f'{BROKEN} <b>{label}</b> · admin without “Invite Users”.'
-        return f'{READY} <b>{label}</b> · admin ({required or "all rights"} ok)'
+            return f'{BROKEN} {who} · admin without “Invite Users”.'
+        return f'{READY} {who} · admin ({required or "all rights"} ok)'
     if status == ChatMemberStatus.RESTRICTED:
-        return f'{UNKNOWN} <b>{label}</b> · restricted member — check group permissions.'
+        return f'{UNKNOWN} {who} · restricted member — check group permissions.'
     if status == ChatMemberStatus.LEFT:
-        return f'{BROKEN} <b>{label}</b> · not in this group — /play will invite it.'
-    return f'{READY} <b>{label}</b> · member'
+        return f'{BROKEN} {who} · left this group — /play will invite it.'
+    return f'{READY} {who} · member'
 
 
 @bot.on_message(filters.command('voicecheck') & filters.group)
@@ -62,10 +81,16 @@ async def voicecheck(client, message):
         bot_member = await client.get_chat_member(chat_id, 'me')
     except Exception:
         pass
-    lines.append(_admin_line('Bot', bot_member, 'voice'))
+    lines.append(_admin_line('Bot', bot_member, 'voice',
+                             user_id=getattr(client, 'id', None),
+                             username=getattr(client, 'username', None)))
 
     assistant_member = await lookup_assistant_member(client, chat_id, assistant.id)
-    lines.append(_admin_line('Assistant', assistant_member, 'invite'))
+    lines.append(_admin_line('Assistant', assistant_member, 'invite',
+                             user_id=assistant.id, username=assistant.username))
+    if assistant.id is None:
+        lines.append('<i>Warning: assistant identity is empty — the STRING_SESSION '
+                     'may be invalid. Check the startup logs.</i>')
 
     can_bot_start, can_bot_manage = await bot_can_start_call(client, chat_id)
     if can_bot_manage:

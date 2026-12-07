@@ -120,6 +120,17 @@ async def prepare_request(client, message, query, requester, version):
         log.warning('Playback started; statistics could not be saved')
 
 
+def _assistant_label():
+    """Name the assistant account so the user knows whom to add."""
+    username = getattr(assistant, 'username', None)
+    user_id = getattr(assistant, 'id', None)
+    if username:
+        return f'@{username}' + (f' (ID {user_id})' if user_id else '')
+    if user_id:
+        return f'ID {user_id} — open its profile to get the @username'
+    return 'identity unknown; check the startup logs for "Assistant connected"'
+
+
 async def start_playback(chat, stream):
     """Get the assistant into the call. Returns an error message, or None on success.
 
@@ -140,7 +151,8 @@ async def start_playback(chat, stream):
     try:
         await ensure_assistant_joined(bot, assistant, chat)
     except MusicError as exc:
-        return str(exc)
+        who = _assistant_label()
+        return f'{exc}\n\nAssistant account: {who}'
 
     already_joined = await voice.in_call(chat_id)
     if not already_joined:

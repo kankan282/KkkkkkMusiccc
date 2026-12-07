@@ -164,3 +164,51 @@ class JoinTests(unittest.IsolatedAsyncioTestCase):
             await voice_join.join_voice_chat(voice, -1001, 'stream', 42)
         self.assertIn('ValueError', str(caught.exception))
         self.assertNotIn('Unable to start this song', str(caught.exception))
+
+
+class VoicecheckNamingTests(unittest.TestCase):
+    """The check must name the exact account to add, never a bare 'unknown'."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util, sys, types
+        from pathlib import Path
+        from unittest.mock import patch
+
+        stub = {
+            'config': types.SimpleNamespace(Config=types.SimpleNamespace(OWNER_ID=1)),
+            'core.clients': types.SimpleNamespace(
+                bot=types.SimpleNamespace(on_message=lambda *a, **k: (lambda f: f)),
+                assistant=types.SimpleNamespace(id=8152345678, username='sana_assistant'),
+                voice=types.SimpleNamespace()),
+            'helpers.style': types.SimpleNamespace(card=lambda t, b, n='': f'{t}\n{b}\n{n}'),
+        }
+        spec = importlib.util.spec_from_file_location('voicecheck_under_test', Path('plugins/voicecheck.py'))
+        cls.module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, stub):
+            spec.loader.exec_module(cls.module)
+
+    def test_missing_assistant_shows_username_and_id(self):
+        line = self.module._admin_line('Assistant', None, 'invite',
+                                       user_id=8152345678, username='sana_assistant')
+        self.assertIn('@sana_assistant', line)
+        self.assertIn('8152345678', line)
+        self.assertIn('Add @sana_assistant', line)
+        self.assertNotIn('None', line)
+
+    def test_missing_assistant_without_username_uses_the_numeric_id(self):
+        line = self.module._admin_line('Assistant', None, 'invite',
+                                       user_id=8152345678, username=None)
+        self.assertIn('8152345678', line)
+        self.assertNotIn('None', line)
+
+    def test_fully_unknown_identity_asks_for_a_restart(self):
+        line = self.module._admin_line('Assistant', None, 'invite')
+        self.assertIn('Restart the bot', line)
+        self.assertNotIn('None', line)
+
+    def test_present_member_lists_identity_and_status(self):
+        line = self.module._admin_line('Assistant', NS(status=S.MEMBER), 'invite',
+                                       user_id=8152345678, username='sana_assistant')
+        self.assertIn('@sana_assistant', line)
+        self.assertIn('member', line)
