@@ -8,7 +8,9 @@ from pyrogram.types import InlineKeyboardButton as Button, InlineKeyboardMarkup 
 from config import Config
 from core.clients import bot, assistant, voice
 from helpers.style import card
-from helpers.voice_chat import bot_can_start_call, lookup_assistant_member
+from helpers.voice_chat import (
+    NOT_A_MEMBER, UNKNOWN as UNVERIFIED, assistant_membership, bot_can_start_call,
+)
 
 # PyTgCalls AudioQuality.STUDIO is 96 kHz stereo; Telegram carries Opus at 48 kHz.
 STREAM_RATE = 96000
@@ -17,7 +19,7 @@ log = logging.getLogger(__name__)
 
 READY = '✅'
 BROKEN = '❌'
-UNKNOWN = '❓'
+QUESTION = '❓'
 
 
 def _account(label, user_id=None, username=None):
@@ -35,14 +37,20 @@ def _account(label, user_id=None, username=None):
 def _admin_line(label, member, required, user_id=None, username=None):
     """Render one account's admin/fix line."""
     who = _account(label, user_id, username)
-    if member is None:
+    if member is UNVERIFIED:
+        # We could not check. Saying "add this account" here is what sent
+        # people adding an account that was already in the group.
+        return (f'{QUESTION} {who} · could not be verified.\n'
+                '   ↳ The bot may lack admin rights to read members. '
+                'Promote the bot, then run /voicecheck again.')
+    if member is NOT_A_MEMBER:
         if username:
             hint = f'Add @{username} to the group'
         elif user_id:
             hint = f'Add account <code>{user_id}</code> to the group'
         else:
             hint = 'Restart the bot so it can report which account to add'
-        return f'{UNKNOWN} {who} · not in this group.\n   ↳ {hint}'
+        return f'{BROKEN} {who} · not in this group.\n   ↳ {hint}'
     status = getattr(member, 'status', None)
     if status == ChatMemberStatus.BANNED:
         return f'{BROKEN} {who} · banned — unban this account.'
@@ -58,7 +66,7 @@ def _admin_line(label, member, required, user_id=None, username=None):
             return f'{BROKEN} {who} · admin without “Invite Users”.'
         return f'{READY} {who} · admin ({required or "all rights"} ok)'
     if status == ChatMemberStatus.RESTRICTED:
-        return f'{UNKNOWN} {who} · restricted member — check group permissions.'
+        return f'{QUESTION} {who} · restricted member — check group permissions.'
     if status == ChatMemberStatus.LEFT:
         return f'{BROKEN} {who} · left this group — /play will invite it.'
     return f'{READY} {who} · member'
@@ -88,18 +96,23 @@ async def voicecheck(client, message):
                              user_id=getattr(client, 'id', None),
                              username=getattr(client, 'username', None)))
 
-    assistant_member = await lookup_assistant_member(client, chat_id, assistant.id)
+    assistant_member = await assistant_membership(client, assistant, chat_id)
     lines.append(_admin_line('Assistant', assistant_member, 'invite',
                              user_id=assistant.id, username=assistant.username))
     if assistant.id is None:
         lines.append('<i>Warning: assistant identity is empty — the STRING_SESSION '
                      'may be invalid. Check the startup logs.</i>')
+    elif assistant_member is UNVERIFIED:
+        # Say *why* it could not be verified instead of leaving people guessing.
+        lines.append('<i>The bot could not read this group’s members. '
+                     'Promote @%s to admin (any admin right), then run /voicecheck again.</i>'
+                     % (getattr(client, 'username', None) or 'the bot'))
 
     can_bot_start, can_bot_manage = await bot_can_start_call(client, chat_id)
     if can_bot_manage:
         lines.append(f'{READY} Voice chat can be started by the assistant or the bot.')
     elif can_bot_start:
-        lines.append(f'{UNKNOWN} Only the bot can start the voice chat. Give the assistant “Manage Video Chats” '
+        lines.append(f'{QUESTION} Only the bot can start the voice chat. Give the assistant “Manage Video Chats” '
                      'so it can also unmute itself.')
     else:
         lines.append(f'{BROKEN} Neither account can start a voice chat. Promote the bot to admin with '
@@ -109,7 +122,9 @@ async def voicecheck(client, message):
         in_call = await voice.in_call(chat_id)
     except Exception:
         in_call = False
-    lines.append(f'{READY if in_call else "◻️"} Assistant in the call right now: {"yes" if in_call else "no"}')
+    mark = READY if in_call else '◻️'
+    lines.append(f'{mark} Assistant in the call right now: '
+                 f'{"yes" if in_call else "no"}')
 
     try:
         engine_ready = voice.is_started and bool(getattr(voice.userbot, "is_connected", False))
@@ -119,7 +134,7 @@ async def voicecheck(client, message):
                  f'{"yes" if engine_ready else "no — restart the bot"}')
 
     # Audio path quality: this is what "the music sounds bad" usually means.
-    lines.append(f'{READY if Config.MUSIC_QUALITY >= 320 else UNKNOWN} '
+    lines.append(f'{READY if Config.MUSIC_QUALITY >= 320 else QUESTION} '
                  f'Download quality: {Config.MUSIC_QUALITY} kbps · '
                  f'stream: {STREAM_RATE // 1000} kHz stereo')
     lines.append(f'{READY} Who can start songs: group admins only (and the owner)')

@@ -1,7 +1,23 @@
 """Ensure the playback account can access a group before starting audio."""
+import logging
+
 from pyrogram import errors
 from pyrogram.enums import ChatMemberStatus
 from helpers.catalog import MusicError
+
+log = logging.getLogger(__name__)
+
+
+async def _assistant_is_member(assistant, chat_id):
+    """Ask the assistant's own session whether it can see this chat."""
+    get_chat = getattr(assistant, 'get_chat', None)
+    if not callable(get_chat):
+        return False
+    try:
+        await get_chat(chat_id)
+        return True
+    except Exception:
+        return False
 
 
 async def _ensure_peer_cached(bot, assistant, chat):
@@ -39,9 +55,26 @@ async def _ensure_peer_cached(bot, assistant, chat):
 async def ensure_assistant_joined(bot, assistant, chat):
     # The bot already knows this chat. A non-member assistant may not have its
     # access hash and can raise PeerIdInvalid instead of UserNotParticipant.
+    # Every failure here is "cannot confirm membership", never "must join":
+    # the invite below decides, and Telegram gives the real answer.
     try:
         member = await bot.get_chat_member(chat.id, assistant.id)
     except errors.UserNotParticipant:
+        member = None
+    except errors.PeerIdInvalid:
+        # Unknown peer: it may still be a member. Do not force a re-invite.
+        log.info('Assistant peer unknown in %s; verifying via its own session', chat.id)
+        if await _assistant_is_member(assistant, chat.id):
+            await _ensure_peer_cached(bot, assistant, chat)
+            return
+        member = None
+    except (errors.ChatAdminRequired, errors.ChatWriteForbidden):
+        # A non-admin bot cannot inspect members at all. Skip ahead: the
+        # invite step raises a precise, actionable error when it fails.
+        log.info('Cannot inspect members of %s (bot is not admin); trying the invite', chat.id)
+        member = None
+    except errors.RPCError as exc:
+        log.info('Member lookup failed in %s (%s)', chat.id, type(exc).__name__)
         member = None
     if member and member.status == ChatMemberStatus.BANNED:
         raise MusicError('The assistant is banned from this group. Unban it, then use /play again.')
