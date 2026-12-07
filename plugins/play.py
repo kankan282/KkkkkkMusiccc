@@ -154,13 +154,15 @@ async def start_playback(chat, stream):
     """
     chat_id = chat.id
     can_bot_start, can_bot_manage = await bot_can_start_call(bot, chat_id)
+    # lookup_assistant_member returns a member object, NOT_A_MEMBER or
+    # UNKNOWN. Only a real object may be inspected; the sentinels are strings
+    # and must fall through to the join attempt, which reports what happened.
     member = await lookup_assistant_member(bot, chat_id, assistant.id)
-    if member is not None:
+    if not isinstance(member, str) and member is not None:
         if member.status == ChatMemberStatus.BANNED:
             return 'The assistant is banned from this group. Unban it, then use /play again.'
-    else:
-        # Unknown membership: let the join attempt create an actionable message.
-        log.info('Voice: assistant membership in %s is unknown; attempting join', chat_id)
+    elif member is None:
+        log.info('Voice: assistant membership in %s is unknowable; attempting join', chat_id)
 
     try:
         await ensure_assistant_joined(bot, assistant, chat)

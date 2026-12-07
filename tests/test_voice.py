@@ -35,14 +35,54 @@ class BotRightsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AssistantLookupTests(unittest.IsolatedAsyncioTestCase):
-    async def test_non_participant_returns_none(self):
+    async def test_non_participant_is_reported_absent(self):
+        # Telegram's USER_NOT_PARTICIPANT is authoritative.
         bot = NS(get_chat_member=AsyncMock(side_effect=errors.UserNotParticipant()))
-        self.assertIsNone(await voice_chat.lookup_assistant_member(bot, -1001, 42))
+        self.assertIs(await voice_chat.lookup_assistant_member(bot, -1001, 42),
+                      voice_chat.NOT_A_MEMBER)
 
-    async def test_missing_admin_rights_does_not_crash_the_play(self):
-        # Previously this exception escaped as the generic "Unable to start" text.
+    async def test_missing_admin_rights_is_unknown_not_absent(self):
+        # This is the bug: a lookup we cannot perform was reported as
+        # "not in this group", so people added an account already present.
         bot = NS(get_chat_member=AsyncMock(side_effect=errors.ChatAdminRequired()))
-        self.assertIsNone(await voice_chat.lookup_assistant_member(bot, -1001, 42))
+        self.assertIs(await voice_chat.lookup_assistant_member(bot, -1001, 42),
+                      voice_chat.UNKNOWN)
+
+    async def test_peer_unknown_is_unknown_not_absent(self):
+        bot = NS(get_chat_member=AsyncMock(side_effect=errors.PeerIdInvalid()))
+        self.assertIs(await voice_chat.lookup_assistant_member(bot, -1001, 42),
+                      voice_chat.UNKNOWN)
+
+
+class MembershipDoubleCheckTests(unittest.IsolatedAsyncioTestCase):
+    """Never claim an account is missing when only the bot could not see it."""
+
+    async def test_bot_says_absent_but_assistant_confirms_presence(self):
+        bot = NS(get_chat_member=AsyncMock(side_effect=errors.UserNotParticipant()))
+        assistant = NS(id=42, get_chat=AsyncMock(return_value=NS(id=-1001)))
+        member = await voice_chat.assistant_membership(bot, assistant, -1001)
+        self.assertFalse(isinstance(member, str))
+        self.assertEqual(member.status, S.MEMBER)
+        assistant.get_chat.assert_awaited_once_with(-1001)
+
+    async def test_bot_cannot_check_and_assistant_confirms_presence(self):
+        bot = NS(get_chat_member=AsyncMock(side_effect=errors.ChatAdminRequired()))
+        assistant = NS(id=42, get_chat=AsyncMock(return_value=NS(id=-1001)))
+        member = await voice_chat.assistant_membership(bot, assistant, -1001)
+        self.assertFalse(isinstance(member, str))
+        self.assertEqual(member.status, S.MEMBER)
+
+    async def test_both_sides_say_absent(self):
+        bot = NS(get_chat_member=AsyncMock(side_effect=errors.UserNotParticipant()))
+        assistant = NS(id=42, get_chat=AsyncMock(side_effect=errors.ChannelPrivate()))
+        self.assertIs(await voice_chat.assistant_membership(bot, assistant, -1001),
+                      voice_chat.NOT_A_MEMBER)
+
+    async def test_assistant_cannot_verify_either(self):
+        bot = NS(get_chat_member=AsyncMock(side_effect=errors.ChatAdminRequired()))
+        assistant = NS(id=42, get_chat=AsyncMock(side_effect=RuntimeError('offline')))
+        self.assertIs(await voice_chat.assistant_membership(bot, assistant, -1001),
+                      voice_chat.UNKNOWN)
 
 
 class StartCallTests(unittest.IsolatedAsyncioTestCase):
@@ -182,6 +222,9 @@ class VoicecheckNamingTests(unittest.TestCase):
                 assistant=types.SimpleNamespace(id=8152345678, username='sana_assistant'),
                 voice=types.SimpleNamespace()),
             'helpers.style': types.SimpleNamespace(card=lambda t, b, n='': f'{t}\n{b}\n{n}'),
+            'helpers.voice_chat': types.SimpleNamespace(
+                NOT_A_MEMBER='not_a_member', UNKNOWN='unknown',
+                assistant_membership=AsyncMock(), bot_can_start_call=AsyncMock()),
         }
         spec = importlib.util.spec_from_file_location('voicecheck_under_test', Path('plugins/voicecheck.py'))
         cls.module = importlib.util.module_from_spec(spec)
@@ -189,7 +232,7 @@ class VoicecheckNamingTests(unittest.TestCase):
             spec.loader.exec_module(cls.module)
 
     def test_missing_assistant_shows_username_and_id(self):
-        line = self.module._admin_line('Assistant', None, 'invite',
+        line = self.module._admin_line('Assistant', 'not_a_member', 'invite',
                                        user_id=8152345678, username='sana_assistant')
         self.assertIn('@sana_assistant', line)
         self.assertIn('8152345678', line)
@@ -197,15 +240,23 @@ class VoicecheckNamingTests(unittest.TestCase):
         self.assertNotIn('None', line)
 
     def test_missing_assistant_without_username_uses_the_numeric_id(self):
-        line = self.module._admin_line('Assistant', None, 'invite',
+        line = self.module._admin_line('Assistant', 'not_a_member', 'invite',
                                        user_id=8152345678, username=None)
         self.assertIn('8152345678', line)
         self.assertNotIn('None', line)
 
     def test_fully_unknown_identity_asks_for_a_restart(self):
-        line = self.module._admin_line('Assistant', None, 'invite')
+        line = self.module._admin_line('Assistant', 'not_a_member', 'invite')
         self.assertIn('Restart the bot', line)
         self.assertNotIn('None', line)
+
+    def test_unverifiable_membership_never_says_add_the_account(self):
+        # The reported bug: an account already in the group was told to join.
+        line = self.module._admin_line('Assistant', 'unknown', 'invite',
+                                       user_id=8712514725, username=None)
+        self.assertIn('could not be verified', line)
+        self.assertNotIn('Add account', line)
+        self.assertNotIn('not in this group', line)
 
     def test_present_member_lists_identity_and_status(self):
         line = self.module._admin_line('Assistant', NS(status=S.MEMBER), 'invite',
