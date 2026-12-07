@@ -1,12 +1,9 @@
 """Prepare requests without holding the voice-control lock."""
 import asyncio
 import logging
-import random
 from pathlib import Path
-from pyrogram import filters, errors
-from pyrogram.enums import ParseMode
-from pyrogram.raw.functions.phone import CreateGroupCall
-from pytgcalls.exceptions import NoActiveGroupCall
+from pyrogram import filters
+from pyrogram.enums import ChatMemberStatus, ParseMode
 from pytgcalls.types import MediaStream, AudioQuality
 from config import Config
 from core.clients import bot, assistant, voice
@@ -21,6 +18,8 @@ from helpers.style import track_card
 from helpers.identity import is_owner, selection_name
 from helpers.artwork import artwork_for, background_notice
 from helpers.queue import enqueue, mark_active, queues, chat_locks, request_locks, request_versions
+from helpers.voice_chat import bot_can_start_call, lookup_assistant_member, start_group_call
+from helpers.voice_join import describe_join_error, join_voice_chat
 
 log = logging.getLogger(__name__)
 
@@ -87,12 +86,10 @@ async def prepare_request(client, message, query, requester, version):
             if len(queues.get(chat_id, [])) >= Config.MAX_QUEUE_SIZE:
                 return await status.edit('The queue is full.')
             if not queues.get(chat_id):
-                await ensure_assistant_joined(client, assistant, message.chat)
-                try:
-                    await voice.join_vc(chat_id, stream)
-                except NoActiveGroupCall:
-                    await client.invoke(CreateGroupCall(peer=await client.resolve_peer(chat_id), random_id=random.randint(1, 2**31-1)))
-                    await voice.join_vc(chat_id, stream)
+                reason = await start_playback(message.chat, stream)
+                if reason:
+                    return await status.edit(reason, parse_mode=ParseMode.DISABLED)
+                await status.edit('♛ Connecting the assistant to the voice chat…')
             requested_by = selection_name(user)
             position = await enqueue(chat_id, stream, title, duration, link, thumbnail, 'Audio', message.chat.title, '', requested_by)
             track = queues[chat_id][-1]
@@ -106,9 +103,12 @@ async def prepare_request(client, message, query, requester, version):
                 await mark_active(chat_id, 'Audio')
     except MusicError as exc:
         return await status.edit(str(exc), parse_mode=ParseMode.DISABLED)
-    except Exception:
-        log.warning('Could not prepare or start audio in chat %s', chat_id)
-        return await status.edit('Unable to start this song. Open a voice chat, allow the assistant to join and speak, then try /play again.')
+    except Exception as exc:
+        log.exception('Could not prepare or start audio in chat %s (%s)', chat_id, type(exc).__name__)
+        return await status.edit(
+            f'Something broke while preparing this track ({type(exc).__name__}). '
+            'Nothing is left running — send /play again, or /start if it repeats.',
+            parse_mode=ParseMode.DISABLED)
 
     # The next request and voice controls do not wait for cover downloads/rendering.
     background_notice(play_notice(client, message, status, track))
@@ -118,6 +118,47 @@ async def prepare_request(client, message, query, requester, version):
         await save_chat(chat_id)
     except Exception:
         log.warning('Playback started; statistics could not be saved')
+
+
+async def start_playback(chat, stream):
+    """Get the assistant into the call. Returns an error message, or None on success.
+
+    Order matters: a *user account* must own the call before it joins, so the
+    assistant tries first and the bot only takes over when the assistant lacks
+    "Manage Video Chats". Every refusal is attributed to the account that hit it.
+    """
+    chat_id = chat.id
+    can_bot_start, can_bot_manage = await bot_can_start_call(bot, chat_id)
+    member = await lookup_assistant_member(bot, chat_id, assistant.id)
+    if member is not None:
+        if member.status == ChatMemberStatus.BANNED:
+            return 'The assistant is banned from this group. Unban it, then use /play again.'
+    else:
+        # Unknown membership: let the join attempt create an actionable message.
+        log.info('Voice: assistant membership in %s is unknown; attempting join', chat_id)
+
+    try:
+        await ensure_assistant_joined(bot, assistant, chat)
+    except MusicError as exc:
+        return str(exc)
+
+    already_joined = await voice.in_call(chat_id)
+    if not already_joined:
+        try:
+            await start_group_call(bot, assistant, chat_id, can_bot_start, can_bot_manage)
+        except MusicError as exc:
+            return str(exc)
+
+    try:
+        await join_voice_chat(voice, chat_id, stream, assistant_id=assistant.id)
+    except MusicError as exc:
+        return str(exc)
+    except Exception as exc:
+        log.exception('Voice: unexpected join failure in %s', chat_id)
+        return describe_join_error(exc) or (
+            'The voice engine refused to join this chat '
+            f'({type(exc).__name__}). Check the voice chat is open, then send /play again.')
+    return None
 
 
 async def play_notice(client, message, status, track):

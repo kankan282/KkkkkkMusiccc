@@ -61,6 +61,7 @@ PAGES = {
     'care': ('04 · A smoother session', '<blockquote>Start a voice chat. Invite the assistant. Press play.</blockquote>\n'
              'If audio pauses, check the host connection and your Telegram connection. '
              'Make sure the assistant is allowed to speak.\n\n'
+             '<b>/voicecheck</b> — one command that tests every account and right this room needs.\n\n'
              '<blockquote expandable>Audio is prepared locally before playback so the music source does not need to stay connected during a song. '
              'A stable, awake host is still needed. If a song cannot be prepared, try another result or send an audio file.</blockquote>'),
 }
