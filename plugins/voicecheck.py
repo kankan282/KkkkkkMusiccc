@@ -137,6 +137,19 @@ async def voicecheck(client, message):
     lines.append(f'{READY if Config.MUSIC_QUALITY >= 320 else QUESTION} '
                  f'Download quality: {Config.MUSIC_QUALITY} kbps · '
                  f'stream: {STREAM_RATE // 1000} kHz stereo')
+    # Sources: the catalogue is the main one, YouTube keeps the long tail playable.
+    try:
+        from helpers.api import youtube as backup_source
+        import yt_dlp
+        version = yt_dlp.version.__version__
+    except Exception:
+        backup_source, version = None, None
+    backup = backup_source() if callable(backup_source) else None
+    if backup is not None:
+        lines.append(f'{READY} Music sources: catalogue + YouTube backup (yt-dlp {version})')
+    else:
+        lines.append(f'{QUESTION} Music sources: catalogue only — the YouTube backup '
+                     'is not installed. Songs the catalogue misses cannot play.')
     lines.append(f'{READY} Who can start songs: group admins only (and the owner)')
 
     text = card('Voice chat check',
