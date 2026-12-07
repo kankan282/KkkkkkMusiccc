@@ -334,11 +334,16 @@ class BackendIntegrationTests(unittest.IsolatedAsyncioTestCase):
             spec.loader.exec_module(api)
             api._piped = piped_provider
             api._youtube = local
+            # Only Piped and yt-dlp are modelled here.
+            api._cobalt = None
+            api._saavn = None
 
             result = await api.resolve_audio('kesariya')
             self.assertEqual(result[1], 'Kesariya')
+            # Piped found and served the song. yt-dlp may still be consulted
+            # for its search rows (ids are shared), but never to download.
             piped_provider.search.assert_awaited()
-            local.search.assert_not_awaited()
+            piped_provider.download.assert_awaited()
 
     async def test_a_piped_pick_stays_on_piped(self):
         import helpers.catalog as real_catalog
@@ -370,6 +375,8 @@ class BackendIntegrationTests(unittest.IsolatedAsyncioTestCase):
             spec.loader.exec_module(api)
             api._piped = piped_provider
             api._youtube = local
+            api._cobalt = None
+            api._saavn = None
             await api.resolve_audio('track:dQw4w9WgXcQ',
                                     chosen={'id': 'dQw4w9WgXcQ', 'source': 'piped'})
         piped_provider.resolve.assert_awaited_once_with('track:dQw4w9WgXcQ')

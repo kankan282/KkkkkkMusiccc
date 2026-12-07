@@ -2,14 +2,16 @@
 
 ``Config.MUSIC_SOURCE`` decides the order:
 
-* ``youtube`` (default) — YouTube. Piped, a hosted YouTube API, is tried
-  first, then yt-dlp running locally. Piped needs no cookies, no JS runtime
-  and no direct access to YouTube, so it survives datacenter IP blocks; the
-  local extractor is the fallback when every public instance is down.
-* ``piped`` — YouTube through Piped only.
-* ``ytdlp`` — YouTube through the local extractor only.
-* ``jiosaavn`` — the old fast catalogue only.
-* ``auto`` — YouTube (Piped, then yt-dlp), then the catalogue.
+* ``youtube`` (default) — YouTube, through three independent routes tried in
+  order: Piped (hosted YouTube API), cobalt (hosted downloader API), and
+  yt-dlp locally. Each has a different failure mode, so one dead route does
+  not silence the bot.
+* ``piped`` / ``cobalt`` / ``ytdlp`` — one YouTube route only.
+* ``jiosaavn`` — the local JioSaavn client only.
+* ``saavnapi`` — the hosted JioSaavn API only.
+* ``auto`` — every YouTube route, then saavn.dev, then the local catalogue.
+  This is the widest net: if YouTube is unreachable from the host, a request
+  still plays because saavn.dev carries the other catalogue.
 
 A request only fails after every enabled source has had a turn, and the first
 error is the one reported because it comes from the source the admin meant.
@@ -27,6 +29,8 @@ MODE = getattr(Config, 'MUSIC_SOURCE', 'youtube')
 _catalogue = None
 _youtube = None
 _piped = None
+_cobalt = None
+_saavn = None
 
 
 def catalogue():
@@ -59,12 +63,20 @@ def youtube():
 
 
 _piped_disabled = False
+_cobalt_disabled = False
+_saavn_disabled = False
 
 
 def disable_piped():
     """Turn the hosted source off for this process (used by tests)."""
     global _piped_disabled
     _piped_disabled = True
+
+
+def disable_hosted():
+    """Turn off every network-dependent provider; tests use local fakes."""
+    global _piped_disabled, _cobalt_disabled, _saavn_disabled
+    _piped_disabled = _cobalt_disabled = _saavn_disabled = True
 
 
 def piped():
@@ -92,6 +104,58 @@ def piped():
     return _piped
 
 
+def cobalt():
+    """Build the cobalt provider lazily.
+
+    cobalt is the largest open-source downloader and runs the extraction on
+    the instance's own server, so this bot never has to make YouTube accept a
+    datacenter IP. It has no search endpoint, but it downloads by video id,
+    which is all a resolved track needs.
+    """
+    global _cobalt
+    if _cobalt_disabled:
+        return None
+    if _cobalt is None:
+        try:
+            from helpers.cobalt import CobaltProvider
+            instances = getattr(Config, 'COBALT_INSTANCES', None) or None
+            _cobalt = CobaltProvider(directory='downloads',
+                                     quality=Config.MUSIC_QUALITY,
+                                     max_mb=Config.MAX_DOWNLOAD_MB,
+                                     instances=instances,
+                                     api_key=getattr(Config, 'COBALT_API_KEY', ''))
+            log.info('cobalt source ready (%d instances)', len(_cobalt.instances))
+        except Exception as exc:  # pragma: no cover
+            log.warning('cobalt source unavailable (%s)', type(exc).__name__)
+            return None
+    return _cobalt
+
+
+def saavnapi():
+    """Build the hosted JioSaavn client lazily.
+
+    This is the source that still works when YouTube refuses the host. It is a
+    different catalogue on different infrastructure, so it is the safety net
+    rather than a YouTube route.
+    """
+    global _saavn
+    if _saavn_disabled:
+        return None
+    if _saavn is None:
+        try:
+            from helpers.saavn_api import SaavnApiProvider
+            _saavn = SaavnApiProvider(directory='downloads',
+                                      quality=Config.MUSIC_QUALITY,
+                                      max_mb=Config.MAX_DOWNLOAD_MB,
+                                      base_url=getattr(Config, 'SAAVN_API_URL', '')
+                                      or 'https://saavn.dev')
+            log.info('saavn.dev source ready (%s)', _saavn.base_url)
+        except Exception as exc:  # pragma: no cover
+            log.warning('saavn.dev source unavailable (%s)', type(exc).__name__)
+            return None
+    return _saavn
+
+
 def youtube_sources():
     """YouTube providers in preference order.
 
@@ -104,6 +168,9 @@ def youtube_sources():
         hosted = piped()
         if hosted is not None:
             ordered.append(hosted)
+        downloader = cobalt()
+        if downloader is not None:
+            ordered.append(downloader)
     if MODE in ('youtube', 'auto', 'ytdlp'):
         local = youtube()
         if local is not None:
@@ -118,17 +185,29 @@ def wanted_sources():
     if MODE == 'piped':
         hosted = piped()
         return [hosted] if hosted else []
+    if MODE == 'cobalt':
+        downloader = cobalt()
+        return [downloader] if downloader else []
     if MODE == 'ytdlp':
         local = youtube()
         return [local] if local else []
+    if MODE == 'saavnapi':
+        hosted = saavnapi()
+        return [hosted] if hosted else []
     if MODE == 'auto':
-        return youtube_sources() + [catalogue()]
-    # Default: YouTube (Piped, then the local extractor).
+        # Widest net: YouTube routes, then the other catalogue, then the
+        # local client for that catalogue.
+        ordered = youtube_sources()
+        hosted = saavnapi()
+        if hosted is not None:
+            ordered.append(hosted)
+        return ordered + [catalogue()]
+    # Default: YouTube through every route available.
     return youtube_sources()
 
 
 async def close_catalog():
-    for client in (_catalogue, _piped, _youtube):
+    for client in (_catalogue, _piped, _cobalt, _saavn, _youtube):
         close = getattr(client, 'close', None)
         if close:
             try:
@@ -262,29 +341,55 @@ def _plan(query, chosen):
 
 
 async def _try_search_fallbacks(query, sources, strict):
-    """Search, then try results in order until one really plays.
+    """Find the song on any source, then play it on any source.
 
-    One video being private, region-locked or silent used to fail the whole
-    request even though the next search hit was perfect. Trying a few is what
-    turns "could not open that video" into a song.
+    Search and download are decoupled because the routes fail differently:
+    cobalt has no search endpoint but downloads any YouTube id, while a dead
+    YouTube route leaves the other catalogue untouched. So an id found by one
+    provider is offered to every provider until one produces audio — the song
+    is the same recording either way, because they all share YouTube ids.
     """
     errors = []
-    for client in sources:
+    # Track (video id -> the row that found it) so a later provider can serve
+    # an id that was discovered by a different one.
+    seen = []
+    for finder in sources:
         try:
-            found = await client.search(query, 5)
+            found = await finder.search(query, 5)
         except MusicError as exc:
             errors.append(exc)
             continue
-        for track in found:
+        except Exception as exc:
+            log.warning('%s search failed (%s)', type(finder).__name__, exc)
+            errors.append(MusicError('A music source failed. Try again shortly.'))
+            continue
+        for track in found or []:
+            if not track.get('id'):
+                continue
+            if any(t['id'] == track['id'] for t in seen):
+                continue
+            seen.append(track)
+
+    for track in seen:
+        for client in sources:
             try:
                 return await _fetch(client, 'track:' + str(track['id']), strict)
             except MusicError as exc:
                 errors.append(exc)
-                log.info('YouTube result %s unusable (%s); trying the next one',
-                         track.get('id'), exc)
+                log.info('%s could not play %s (%s); trying another route',
+                         type(client).__name__, track.get('id'), exc)
                 continue
+        # 5 results x 3 routes is already a lot of failing calls; stop before
+        # the admin waits a minute for a song that is not there.
+        if len(errors) > 15:
+            break
+
     if errors:
-        raise errors[0]
+        # Prefer an error that tells the user what to do over a bare network one.
+        actionable = [e for e in errors if 'private' in str(e).lower()
+                      or 'unavailable' in str(e).lower()
+                      or 'no playable audio' in str(e).lower()]
+        raise actionable[0] if actionable else errors[0]
     raise MusicError(f'No song matched “{query[:60]}”. '
                      'Try “song name artist”, or use /search to pick from results.')
 

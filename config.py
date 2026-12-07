@@ -92,19 +92,27 @@ class Config:
         MUSIC_QUALITY = 320
 
     # Where audio comes from.
-    #   youtube  - YouTube: Piped (hosted API) first, then yt-dlp locally
-    #   piped    - Piped only
-    #   ytdlp    - local yt-dlp only
-    #   jiosaavn - the old fast catalogue only
-    #   auto     - YouTube, then the catalogue
+    #   youtube  - every YouTube route: Piped, cobalt, then local yt-dlp
+    #   piped    - Piped only        cobalt - cobalt only
+    #   ytdlp    - local yt-dlp only jiosaavn - local catalogue only
+    #   saavnapi - hosted JioSaavn (saavn.dev) only
+    #   auto     - every route above, YouTube first  <- most resilient
     MUSIC_SOURCE = (_clean(os.getenv("MUSIC_SOURCE")) or "youtube").strip().lower()
-    if MUSIC_SOURCE not in ("youtube", "piped", "ytdlp", "jiosaavn", "auto"):
+    if MUSIC_SOURCE not in ("youtube", "piped", "cobalt", "ytdlp",
+                            "jiosaavn", "saavnapi", "auto"):
         MUSIC_SOURCE = "youtube"
 
-    # Optional comma-separated Piped API instances to use instead of the
-    # built-in list, e.g. "https://pipedapi.kavin.rocks,https://api.piped.yt".
-    _instances = _clean(os.getenv("PIPED_INSTANCES", ""))
-    PIPED_INSTANCES = [i.strip().rstrip("/") for i in _instances.split(",") if i.strip()]
+    def _hosts(name):
+        raw = _clean(os.getenv(name, ""))
+        return [i.strip().rstrip("/") for i in raw.split(",") if i.strip()]
+
+    # Optional comma-separated instances, overriding the built-in lists.
+    PIPED_INSTANCES = _hosts("PIPED_INSTANCES")
+    COBALT_INSTANCES = _hosts("COBALT_INSTANCES")
+    # Some cobalt instances require an API key: Authorization: Api-Key <key>
+    COBALT_API_KEY = _clean(os.getenv("COBALT_API_KEY", ""))
+    # The hosted JioSaavn API; override to point at your own deployment.
+    SAAVN_API_URL = _clean(os.getenv("SAAVN_API_URL", "")) or "https://saavn.dev"
 
     # Optional: a path to a cookies.txt file exported from a browser. YouTube
     # is stricter with datacenter IPs than with home connections, and a

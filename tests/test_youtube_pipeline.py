@@ -111,7 +111,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.api._youtube = self.yt.YouTubeProvider(directory='/tmp', quality=320, max_mb=40)
         # These tests are about the local extractor; the hosted source is
         # covered separately in test_piped.py and would need network here.
-        self.api.disable_piped()
+        self.api.disable_hosted()
 
     async def asyncTearDown(self):
         FakeYDL.extract_info = self._original
