@@ -93,46 +93,113 @@ class MusicClient:
             "quality": 320 if str(info.get("320kbps", "false")).lower() == "true" else 160,
         }
 
+    # Words that describe a *variant* of a song rather than the song itself.
+    VARIANTS = {"remix", "lofi", "lo", "slowed", "reverb", "sped", "karaoke",
+                "instrumental", "cover", "mashup", "live", "unplugged", "reprise",
+                "version", "edit", "extended", "female", "male", "sad", "happy",
+                "trap", "dj", "chill", "acoustic", "orchestral", "8d", "bass",
+                "boosted", "nightcore", "reels", "short", "full", "video", "audio"}
+    # Filler that appears in almost every query but never in a song title.
+    STOPWORDS = {"song", "songs", "music", "gaana", "gana", "track", "play",
+                 "please", "pls", "the", "a", "an", "of", "and", "with", "by",
+                 "ka", "ki", "ke", "me", "mein", "se", "ko", "par", "from",
+                 "latest", "new", "old", "best", "hit", "hits", "hd", "mp3"}
+    # A resolve() result must cover at least this share of the meaningful query
+    # words, otherwise the provider returned noise and we ask instead of guessing.
+    MIN_COVERAGE = 0.5
+
     @staticmethod
-    def search_rank(track, query):
-        """Match intent first; popularity breaks ties between matching recordings.
+    def words(value):
+        return set(re.findall(r"[^\W_]+", html.unescape(str(value or "")).casefold()))
 
-        Repeated hook words are equivalent (Dilbar Dilbar / Dilbar). Album
-        reissues make release year unreliable as a default freshness signal.
-        Stable sorting preserves provider order when metadata is missing.
+    @classmethod
+    def intent(cls, query):
+        """Meaningful query words, plus the variant words the user actually asked for."""
+        wanted = cls.words(query) - cls.STOPWORDS
+        return wanted, wanted & cls.VARIANTS
+
+    @classmethod
+    def base_title(cls, title):
+        """Strip compilation metadata: 'Song (From "Film")' -> 'Song'."""
+        return re.split(r'\s*[\(\[]\s*from\b', title, flags=re.I)[0].strip()
+
+    @classmethod
+    def coverage(cls, track, wanted):
+        """Share of the query the track explains, counting the title fully.
+
+        Title words outweigh secondary metadata: a compilation *album* called
+        "Dilbar Remix" made "Pehli Pehli Baar Mohabbat" look like a 100% match
+        for "dilbar 1999", which is exactly how the wrong song got played.
         """
-        def words(value):
-            return set(re.findall(r"[^\W_]+", html.unescape(value).casefold()))
+        if not wanted:
+            return 1.0
+        title_words = cls.words(cls.base_title(track.get("title", "")))
+        secondary = cls.words(" ".join((track.get("artist", ""),
+                                        track.get("album", ""),
+                                        str(track.get("year", ""))))) - title_words
+        score = 0.0
+        for word in wanted:
+            if word in title_words:
+                score += 1.0
+            elif word in secondary:
+                score += 0.5
+        return score / len(wanted)
 
-        wanted = words(query)
-        title = track["title"]
-        # A compilation's '(From "Film")' suffix is metadata, not song title.
-        base = re.split(r'\s*\(\s*from\b', title, flags=re.I)[0]
-        title_words = words(base)
-        metadata = words(" ".join((title, track.get("artist", ""),
-                                   track.get("album", ""), track.get("year", ""))))
-        coverage = len(wanted & metadata) / max(len(wanted), 1)
+    @classmethod
+    def search_rank(cls, track, query):
+        """Rank by how well the *title* answers the query, then by popularity.
+
+        Order matters. Folder-like metadata (album, artist) must never outrank
+        the title, otherwise a compilation called "Dilbar Remix" beats the song
+        the user typed. Variants are penalised unless the user asked for one,
+        and the share of the title that the query explains breaks ties. Year
+        words ("1999") only ever break ties, so a query like "dilbar 1999" still
+        prefers the famous recording over an obscure same-year track.
+        """
+        wanted, requested_variants = cls.intent(query)
+        title = cls.base_title(track["title"])
+        title_words = cls.words(title)
+        if not wanted:
+            return (0.0, 0.0, 0.0, 0.0, 0)
+        in_title = len(wanted & title_words) / len(wanted)
         title_fit = len(wanted & title_words) / max(len(title_words), 1)
-        variants = {"remix", "lofi", "slowed", "reverb", "sped", "karaoke", "instrumental", "cover", "mashup", "live"}
-        unwanted_variant = bool((title_words & variants) - wanted)
+        # 'Dilbar' must not win over 'Dilbar Dilbar' for the query "dilbar dilbar".
+        extra_ok = 0.0 if title_words <= wanted else -len(title_words - wanted) / max(len(title_words), 1)
+        unwanted_variant = bool((title_words & cls.VARIANTS) - requested_variants)
+        year_match = bool(str(track.get("year") or "").strip()
+                          and str(track.get("year")).strip() in wanted)
         try:
             popularity = round(math.log10(1 + max(0, int(track.get("play_count") or 0))), 1)
         except (ValueError, TypeError, OverflowError):
             popularity = 0
-        return (coverage, not unwanted_variant, title_fit, popularity,
-                base == title)
+        return (in_title, not unwanted_variant, title_fit, extra_ok, year_match, popularity)
 
-    async def search(self, query, limit=5):
+    @classmethod
+    def relevant(cls, track, query):
+        """True when the track plausibly *is* what was asked for."""
+        wanted, _ = cls.intent(query)
+        if not wanted:
+            return True
+        # At least half of the query must be explained, and for a multi-word
+        # query the title itself must carry the song name — not just the album.
+        if cls.coverage(track, wanted) < cls.MIN_COVERAGE:
+            return False
+        title_words = cls.words(cls.base_title(track.get("title", "")))
+        return bool(title_words & wanted)
+
+    async def search(self, query, limit=5, strict=False):
         query = query.strip()
         if not query or len(query) > 300:
             raise MusicError("Enter a song or artist name (up to 300 characters).")
-        key = (query.casefold(), limit)
+        key = (query.casefold(), limit, strict)
         cached = self.cache.get(key)
         if cached and cached[0] > time.monotonic():
             return cached[1]
         data = await self.request("search.getResults", q=query, n=max(30, limit), p=1)
         tracks = [self.track(i) for i in data.get("results", []) if i.get("type", "song") == "song"]
         tracks.sort(key=lambda track: self.search_rank(track, query), reverse=True)
+        if strict:
+            tracks = [track for track in tracks if self.relevant(track, query)]
         tracks = tracks[:limit]
         if len(self.cache) >= 200:
             self.cache.pop(next(iter(self.cache)))
@@ -154,10 +221,15 @@ class MusicClient:
             data = await self.request("webapi.get", token=parts[-1], type="song")
             songs = data.get("songs") or ([data] if data.get("id") else [])
         else:
-            matches = await self.search(query, 1)
-            if matches:
-                return matches[0]
-            songs = []
+            # Never fall back to "whatever ranked first": the provider happily
+            # returns unrelated hits for a typo. Only accept a real match.
+            matches = await self.search(query, 1, strict=True)
+            if not matches:
+                raise MusicError(
+                    f'No song matched “{query[:60]}”.\n'
+                    'Try “song name artist”, or use /search to pick from results.'
+                )
+            return matches[0]
         if not songs:
             raise MusicError("No matching song found. Try a song and artist name.")
         return self.track(songs[0])
@@ -193,7 +265,20 @@ class MusicClient:
         if not cls.valid_media_url(decoded):
             raise MusicError("Music provider returned an untrusted audio URL.")
         parsed = urlparse(decoded)
-        path = re.sub(r"_(?:12|48|96|160|320)(\.mp4)$", lambda m: f"_{quality}{m[1]}", parsed.path)
+        # Real CDN paths look like '..._96_p.mp4' (the 'p' marks progressive
+        # MP4). The old pattern required the digits to touch '.mp4', so the
+        # rewrite silently never happened and every track played at the
+        # provider's default 96 kbps no matter what MUSIC_QUALITY said.
+        path, swaps = re.subn(
+            r"_(?:12|48|96|160|320)(_p)?(\.mp4)$",
+            lambda m: f"_{quality}{m[1] or ''}{m[2]}",
+            parsed.path,
+            flags=re.I,
+        )
+        if not swaps:
+            # Unknown shape: keep the provider URL rather than guessing a path.
+            # The download step still verifies it is real audio.
+            path = parsed.path
         return parsed._replace(path=path).geturl()
 
     async def download(self, track):

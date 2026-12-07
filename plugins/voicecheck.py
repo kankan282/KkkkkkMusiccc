@@ -10,6 +10,9 @@ from core.clients import bot, assistant, voice
 from helpers.style import card
 from helpers.voice_chat import bot_can_start_call, lookup_assistant_member
 
+# PyTgCalls AudioQuality.STUDIO is 96 kHz stereo; Telegram carries Opus at 48 kHz.
+STREAM_RATE = 96000
+
 log = logging.getLogger(__name__)
 
 READY = '✅'
@@ -114,6 +117,11 @@ async def voicecheck(client, message):
         engine_ready = False
     lines.append(f'{READY if engine_ready else BROKEN} Voice engine started: '
                  f'{"yes" if engine_ready else "no — restart the bot"}')
+
+    # Audio path quality: this is what "the music sounds bad" usually means.
+    lines.append(f'{READY if Config.MUSIC_QUALITY >= 320 else UNKNOWN} '
+                 f'Download quality: {Config.MUSIC_QUALITY} kbps · '
+                 f'stream: {STREAM_RATE // 1000} kHz stereo')
 
     text = card('Voice chat check',
                 '\n'.join(lines),
