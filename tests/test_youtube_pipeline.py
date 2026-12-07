@@ -86,7 +86,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         fake = {
             'config': types.SimpleNamespace(Config=types.SimpleNamespace(
                 MUSIC_QUALITY=320, MAX_DOWNLOAD_MB=40, MAX_TRACK_MINUTES=30,
-                MUSIC_SOURCE='youtube')),
+                MUSIC_SOURCE='ytdlp')),
             'helpers.catalog': types.SimpleNamespace(
                 # YouTube-only mode must never build a catalogue client.
                 MusicClient=self._forbidden,
@@ -109,6 +109,9 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.api = importlib.util.module_from_spec(spec2)
         spec2.loader.exec_module(self.api)
         self.api._youtube = self.yt.YouTubeProvider(directory='/tmp', quality=320, max_mb=40)
+        # These tests are about the local extractor; the hosted source is
+        # covered separately in test_piped.py and would need network here.
+        self.api.disable_piped()
 
     async def asyncTearDown(self):
         FakeYDL.extract_info = self._original

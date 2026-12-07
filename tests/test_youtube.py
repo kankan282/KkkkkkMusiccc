@@ -205,7 +205,7 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
         for patcher in reversed(self._patchers):
             patcher.stop()
 
-    def build_api(self, catalogue, backup, mode='youtube'):
+    def build_api(self, catalogue, backup, mode='ytdlp'):
         """Load helpers/api.py with both sources faked for the whole test.
 
         api.py imports probe_audio lazily inside the quality gate, so the fake
@@ -231,6 +231,8 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
         spec.loader.exec_module(module)
         module._catalogue = catalogue
         module._youtube = backup
+        # Piped is a hosted API and is not part of these yt-dlp assertions.
+        module.disable_piped()
         return module
 
     @staticmethod
@@ -264,7 +266,7 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_youtube_only_never_touches_the_catalogue(self):
         catalogue = self.working_client('jiosaavn')
         backup = self.working_client('youtube')
-        module = self.build_api(catalogue, backup, mode='youtube')
+        module = self.build_api(catalogue, backup, mode='ytdlp')
         await module.resolve_audio('some song')
         backup.resolve.assert_awaited_once()
         catalogue.resolve.assert_not_awaited()
@@ -272,14 +274,14 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_youtube_only_failure_does_not_fall_back(self):
         catalogue = self.working_client('jiosaavn')
         backup = self.failing_client('youtube down', 'youtube')
-        module = self.build_api(catalogue, backup, mode='youtube')
+        module = self.build_api(catalogue, backup, mode='ytdlp')
         with self.assertRaises(MusicError):
             await module.resolve_audio('some song')
         catalogue.resolve.assert_not_awaited()
 
     async def test_missing_yt_dlp_is_reported_clearly(self):
         catalogue = self.working_client('jiosaavn')
-        module = self.build_api(catalogue, None, mode='youtube')
+        module = self.build_api(catalogue, None, mode='ytdlp')
         with self.assertRaises(MusicError) as caught:
             await module.resolve_audio('some song')
         self.assertIn('yt-dlp', str(caught.exception))
@@ -335,7 +337,7 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
         # never silently swapped for a different recording.
         catalogue = self.working_client('jiosaavn')
         backup = self.working_client('youtube')
-        module = self.build_api(catalogue, backup, mode='youtube')
+        module = self.build_api(catalogue, backup, mode='ytdlp')
         await module.resolve_audio('track:abc123',
                                   chosen=self.track('jiosaavn', 'abc123'))
         catalogue.resolve.assert_awaited_once_with('track:abc123')
@@ -352,7 +354,7 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_search_is_youtube_only_in_default_mode(self):
         catalogue = self.working_client('jiosaavn')
         backup = self.working_client('youtube')
-        module = self.build_api(catalogue, backup, mode='youtube')
+        module = self.build_api(catalogue, backup, mode='ytdlp')
         results = await module.search_songs('song', 5)
         self.assertEqual([r['source'] for r in results], ['youtube'])
         catalogue.search.assert_not_awaited()

@@ -91,14 +91,20 @@ class Config:
     if MUSIC_QUALITY not in (96, 160, 320):
         MUSIC_QUALITY = 320
 
-    # Where audio comes from. 'youtube' is the default: it carries the widest
-    # catalogue, so the song a member asks for almost always exists.
-    # 'jiosaavn' keeps the old fast catalogue, and 'auto' asks YouTube first
-    # and then the catalogue.
-    MUSIC_SOURCE = _clean(os.getenv("MUSIC_SOURCE")) or "youtube"
-    if MUSIC_SOURCE.strip().lower() not in ("youtube", "jiosaavn", "auto"):
+    # Where audio comes from.
+    #   youtube  - YouTube: Piped (hosted API) first, then yt-dlp locally
+    #   piped    - Piped only
+    #   ytdlp    - local yt-dlp only
+    #   jiosaavn - the old fast catalogue only
+    #   auto     - YouTube, then the catalogue
+    MUSIC_SOURCE = (_clean(os.getenv("MUSIC_SOURCE")) or "youtube").strip().lower()
+    if MUSIC_SOURCE not in ("youtube", "piped", "ytdlp", "jiosaavn", "auto"):
         MUSIC_SOURCE = "youtube"
-    MUSIC_SOURCE = MUSIC_SOURCE.strip().lower()
+
+    # Optional comma-separated Piped API instances to use instead of the
+    # built-in list, e.g. "https://pipedapi.kavin.rocks,https://api.piped.yt".
+    _instances = _clean(os.getenv("PIPED_INSTANCES", ""))
+    PIPED_INSTANCES = [i.strip().rstrip("/") for i in _instances.split(",") if i.strip()]
 
     # Optional: a path to a cookies.txt file exported from a browser. YouTube
     # is stricter with datacenter IPs than with home connections, and a

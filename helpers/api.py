@@ -2,10 +2,14 @@
 
 ``Config.MUSIC_SOURCE`` decides the order:
 
-* ``youtube`` (default) — YouTube only, through yt-dlp. It carries the widest
-  catalogue, so the song a member asks for is almost always there.
-* ``jiosaavn`` — the old fast catalogue only, and the bot works without yt-dlp.
-* ``auto`` — YouTube first, the catalogue when YouTube cannot serve.
+* ``youtube`` (default) — YouTube. Piped, a hosted YouTube API, is tried
+  first, then yt-dlp running locally. Piped needs no cookies, no JS runtime
+  and no direct access to YouTube, so it survives datacenter IP blocks; the
+  local extractor is the fallback when every public instance is down.
+* ``piped`` — YouTube through Piped only.
+* ``ytdlp`` — YouTube through the local extractor only.
+* ``jiosaavn`` — the old fast catalogue only.
+* ``auto`` — YouTube (Piped, then yt-dlp), then the catalogue.
 
 A request only fails after every enabled source has had a turn, and the first
 error is the one reported because it comes from the source the admin meant.
@@ -22,6 +26,7 @@ MODE = getattr(Config, 'MUSIC_SOURCE', 'youtube')
 # touched at all, so a catalogue outage can never affect playback.
 _catalogue = None
 _youtube = None
+_piped = None
 
 
 def catalogue():
@@ -53,19 +58,77 @@ def youtube():
     return _youtube
 
 
+_piped_disabled = False
+
+
+def disable_piped():
+    """Turn the hosted source off for this process (used by tests)."""
+    global _piped_disabled
+    _piped_disabled = True
+
+
+def piped():
+    """Build the Piped provider lazily.
+
+    Piped is a hosted API, so it needs nothing installed and works where
+    direct YouTube access is blocked. A broken import must not stop the bot;
+    the local extractor still covers the request.
+    """
+    global _piped
+    if _piped_disabled:
+        return None
+    if _piped is None:
+        try:
+            from helpers.piped import PipedProvider
+            instances = getattr(Config, 'PIPED_INSTANCES', None) or None
+            _piped = PipedProvider(directory='downloads',
+                                   quality=Config.MUSIC_QUALITY,
+                                   max_mb=Config.MAX_DOWNLOAD_MB,
+                                   instances=instances)
+            log.info('Piped source ready (%d instances)', len(_piped.instances))
+        except Exception as exc:  # pragma: no cover
+            log.warning('Piped source unavailable (%s)', type(exc).__name__)
+            return None
+    return _piped
+
+
+def youtube_sources():
+    """YouTube providers in preference order.
+
+    Piped first: it is one HTTP call against a server that already solved the
+    YouTube problem, so it needs no cookies, no JS runtime and no direct
+    network path to YouTube. yt-dlp is the local fallback.
+    """
+    ordered = []
+    if MODE in ('youtube', 'auto', 'piped'):
+        hosted = piped()
+        if hosted is not None:
+            ordered.append(hosted)
+    if MODE in ('youtube', 'auto', 'ytdlp'):
+        local = youtube()
+        if local is not None:
+            ordered.append(local)
+    return ordered
+
+
 def wanted_sources():
     """The providers this deployment is configured to use, in order."""
     if MODE == 'jiosaavn':
         return [catalogue()]
-    backup = youtube()
+    if MODE == 'piped':
+        hosted = piped()
+        return [hosted] if hosted else []
+    if MODE == 'ytdlp':
+        local = youtube()
+        return [local] if local else []
     if MODE == 'auto':
-        return ([backup] if backup else []) + [catalogue()]
-    # Default: YouTube only.
-    return [backup] if backup else []
+        return youtube_sources() + [catalogue()]
+    # Default: YouTube (Piped, then the local extractor).
+    return youtube_sources()
 
 
 async def close_catalog():
-    for client in (_catalogue, _youtube):
+    for client in (_catalogue, _piped, _youtube):
         close = getattr(client, 'close', None)
         if close:
             try:
@@ -176,10 +239,15 @@ def _plan(query, chosen):
                  if getattr(client, 'source_name', None) == origin]
         if match:
             return [(match[0], target)]
-        # The pick came from a source this deployment no longer uses. Honour
+        # The pick came from a source this deployment no longer lists. Honour
         # the pick anyway rather than silently substituting another recording.
-        if origin == 'youtube':
-            client = youtube()
+        # A Piped pick is still the same YouTube video id, so either YouTube
+        # provider can serve it if Piped is gone.
+        if origin == 'piped':
+            client = piped() or youtube()
+        elif origin == 'youtube':
+            # A yt-dlp pick: still the same video, so Piped may serve it.
+            client = youtube() or piped()
         elif origin == 'jiosaavn':
             client = catalogue()
         else:
