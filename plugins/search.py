@@ -51,10 +51,14 @@ async def search(client, message):
     for index, track in enumerate(tracks):
         # Only label the exception: when everything is YouTube a badge on
         # every row is noise, so mark the catalogue rows instead.
-        sources = {t.get('source') for t in tracks}
+        # Only label when the list is mixed: Piped and yt-dlp are both
+        # YouTube, so badge by family and leave a single-family list clean.
+        families = {'catalogue' if t.get('source') == 'jiosaavn' else 'YouTube'
+                    for t in tracks}
         badge = ''
-        if len(sources) > 1:
-            badge = ' · <i>YouTube</i>' if track.get('source') == 'youtube' else ' · <i>catalogue</i>'
+        if len(families) > 1:
+            family = 'catalogue' if track.get('source') == 'jiosaavn' else 'YouTube'
+            badge = f' · <i>{family}</i>'
         lines.append(f"<b>{index+1:02d} · {escape(track['title'][:100])}</b>{badge}\n{escape(track['artist'][:80])} · {track['duration']//60}:{track['duration']%60:02d}")
         buttons.append([InlineKeyboardButton(f"{index+1}. {track['title'][:50]}", callback_data=f'music_pick:{token}:{index}')])
     await message.reply_text(card('Owner’s record collection' if is_owner(message.from_user) else 'Find your next favourite', '\n\n'.join(lines), '<i>Your selection stays open for five minutes.</i>'), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(buttons))

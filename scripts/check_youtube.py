@@ -26,8 +26,30 @@ async def main():
         return 1
     print(f'yt-dlp: {yt_dlp.version.__version__}')
 
-    from helpers.media import probe_audio
     from helpers.youtube import YouTubeProvider
+    runtime = YouTubeProvider.js_runtime()
+    print(f'JS runtime: {runtime or "NONE — some videos will fail"}')
+
+    # Piped is the first source; prove at least one instance answers.
+    from helpers.piped import PipedProvider
+    provider = PipedProvider()
+    try:
+        live = await provider.healthcheck()
+        if live:
+            print(f'Piped: {live} reachable')
+        else:
+            print('Piped: NO INSTANCE REACHABLE — falling back to yt-dlp')
+    finally:
+        await provider.close()
+
+    from config import Config
+    print(f'MUSIC_SOURCE: {getattr(Config, "MUSIC_SOURCE", "youtube")}')
+    if getattr(Config, 'YT_COOKIES_FILE', ''):
+        print(f'cookies: {Config.YT_COOKIES_FILE}')
+    if getattr(Config, 'YT_PROXY', ''):
+        print(f'proxy: {Config.YT_PROXY}')
+
+    from helpers.media import probe_audio
 
     query = ' '.join(sys.argv[1:]) or 'kesariya arjit singh'
     with tempfile.TemporaryDirectory(prefix='sana-youtube-check-') as scratch:

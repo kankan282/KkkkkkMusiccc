@@ -22,6 +22,75 @@ BROKEN = '❌'
 QUESTION = '❓'
 
 
+def _source_lines():
+    """Describe exactly which music sources this deployment will use."""
+    lines = []
+    try:
+        from helpers.api import MODE
+    except Exception:
+        return [f'{QUESTION} Music sources: could not be determined']
+
+    try:
+        import yt_dlp
+        version = yt_dlp.version.__version__
+    except Exception:
+        version = None
+
+    if MODE in ('jiosaavn',):
+        return [f'{READY} Music source: the catalogue only']
+
+    # Piped: a hosted YouTube API. Nothing to install, so it is the first try.
+    hosted = 0
+    try:
+        from helpers.api import piped
+        provider = piped() if MODE in ('youtube', 'auto', 'piped') else None
+        if provider is not None:
+            hosted = len(provider.instances)
+    except Exception:
+        provider = None
+    if MODE in ('youtube', 'auto', 'piped'):
+        if hosted:
+            lines.append(f'{READY} Music source: YouTube via Piped '
+                         f'({hosted} API instances)')
+        elif MODE == 'piped':
+            lines.append(f'{BROKEN} Music source: Piped is configured but no instance '
+                         'could be prepared. Nothing can play.')
+
+    # yt-dlp: the local extractor, used as a fallback or on its own.
+    if MODE in ('youtube', 'auto', 'ytdlp'):
+        if version:
+            try:
+                from helpers.youtube import YouTubeProvider
+                runtime = YouTubeProvider.js_runtime()
+            except Exception:
+                runtime = None
+            detail = f'yt-dlp {version}'
+            if runtime:
+                detail += f' · JS {runtime}'
+            try:
+                from helpers.youtube import _ffmpeg_available
+                if not _ffmpeg_available():
+                    detail += ' · no ffmpeg (raw audio)'
+            except Exception:
+                pass
+            if getattr(Config, 'YT_COOKIES_FILE', ''):
+                detail += ' · cookies'
+            if getattr(Config, 'YT_PROXY', ''):
+                detail += ' · proxy'
+            label = 'backup (yt-dlp)' if hosted else 'YouTube (yt-dlp)'
+            lines.append(f'{READY if runtime else QUESTION} Music source: {label} · {detail}')
+            if not runtime and not hosted:
+                lines.append('<i>No JS runtime — some videos will fail. Redeploy so the '
+                             'image installs Deno.</i>')
+        elif not hosted:
+            lines.append(f'{BROKEN} Music source: YouTube is configured but neither Piped '
+                         'nor yt-dlp is available. Nothing can play.')
+
+    if MODE == 'auto':
+        lines.append(f'{READY} Fallback: the catalogue')
+    return lines or [f'{QUESTION} Music sources: none configured']
+
+
 def _account(label, user_id=None, username=None):
     """Name the account so the user knows exactly whom to add."""
     bits = [f'<b>{label}</b>']
@@ -138,39 +207,7 @@ async def voicecheck(client, message):
                  f'Download quality: {Config.MUSIC_QUALITY} kbps · '
                  f'stream: {STREAM_RATE // 1000} kHz stereo')
     # Sources: report exactly what this deployment will use, in order.
-    try:
-        from helpers.api import MODE
-        import yt_dlp
-        version = yt_dlp.version.__version__
-    except Exception:
-        MODE, version = 'jiosaavn', None
-    if MODE == 'youtube':
-        if version:
-            try:
-                from helpers.youtube import YouTubeProvider
-                runtime = YouTubeProvider.js_runtime()
-            except Exception:
-                runtime = None
-            if runtime:
-                lines.append(f'{READY} Music source: YouTube only '
-                             f'(yt-dlp {version} · JS {runtime})')
-            else:
-                lines.append(f'{QUESTION} Music source: YouTube only '
-                             f'(yt-dlp {version}) but no JS runtime — some videos '
-                             'may fail. Redeploy so the image installs Deno.')
-        else:
-            lines.append(f'{BROKEN} Music source: YouTube is configured but yt-dlp is '
-                         'not installed. Nothing can play. Set MUSIC_SOURCE=jiosaavn '
-                         'or redeploy with the new requirements.txt.')
-    elif MODE == 'auto':
-        if version:
-            lines.append(f'{READY} Music sources: YouTube, then the catalogue '
-                         f'(yt-dlp {version})')
-        else:
-            lines.append(f'{QUESTION} Music sources: the catalogue only — yt-dlp is '
-                         'missing, so the YouTube half is unavailable.')
-    else:
-        lines.append(f'{READY} Music source: the catalogue only')
+    lines.extend(_source_lines())
     lines.append(f'{READY} Who can start songs: group admins only (and the owner)')
 
     text = card('Voice chat check',
