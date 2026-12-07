@@ -20,12 +20,29 @@ def controls():
 
 
 async def is_dj(client, chat_id, user):
+    """True for the configured owner and for group owner/admins."""
     if not user:
         return False
     if user.id == Config.OWNER_ID:
         return True
-    member = await client.get_chat_member(chat_id, user.id)
-    return member.status in (ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR)
+    try:
+        member = await client.get_chat_member(chat_id, user.id)
+    except Exception:
+        return False
+    return getattr(member, 'status', None) in (
+        ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR)
+
+
+# Message shown whenever someone who is not an admin tries to start playback.
+PLAY_ADMIN_ONLY = (
+    '◇ Only group admins can start songs.\n\n'
+    'Ask a group admin to use /play, or to promote you in this group.'
+)
+
+
+async def require_admin(client, chat_id, user):
+    """Return True when ``user`` may control playback in ``chat_id``."""
+    return await is_dj(client, chat_id, user)
 
 
 async def announce(chat_id, track):

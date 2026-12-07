@@ -16,7 +16,12 @@ class PlaybackTests(unittest.IsolatedAsyncioTestCase):
         self.voice = types.SimpleNamespace(join_vc=AsyncMock())
         config = types.SimpleNamespace(Config=types.SimpleNamespace(MAX_QUEUE_SIZE=10, MAX_TRACK_MINUTES=30, MAX_DOWNLOAD_MB=40))
         fake = {'config': config, 'core.clients': types.SimpleNamespace(bot=bot, assistant=None, voice=self.voice),
-                'helpers.queue': self.state, 'helpers.player': types.SimpleNamespace(controls=lambda: None),
+                'helpers.queue': self.state,
+                # The admin gate is allowed every time here: this suite tests
+                # request cancellation, not permissions (see test_admin_gate).
+                'helpers.player': types.SimpleNamespace(
+                    controls=lambda: None, PLAY_ADMIN_ONLY='admins only',
+                    is_dj=AsyncMock(return_value=True)),
                 'helpers.api': types.SimpleNamespace(resolve_audio=AsyncMock()),
                 'database.chats': types.SimpleNamespace(save_chat=AsyncMock()),
                 'database.users': types.SimpleNamespace(increment_play_count=AsyncMock(), save_user=AsyncMock())}
@@ -31,7 +36,7 @@ class PlaybackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_during_download_cancels_commit_and_controls_are_free(self):
         started, release = asyncio.Event(), asyncio.Event()
-        async def download(query):
+        async def download(query, chosen=None):
             started.set()
             await release.wait()
             return 'audio.m4a', 'Song', '1:00', '', ''

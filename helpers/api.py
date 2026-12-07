@@ -12,10 +12,20 @@ async def close_catalog():
     await provider.close()
 
 
-async def resolve_audio(query, _iv=False):
+async def resolve_audio(query, _iv=False, chosen=None):
+    """Resolve a request to a local file.
+
+    ``chosen`` is a track dict picked from /search. It is authoritative: the
+    exact recording the admin tapped is downloaded by its own song id, so a
+    later text search can never swap in a different version.
+    """
     if _iv:
         raise MusicError("music library provides audio. Video playback is not supported.")
-    track = await provider.resolve(query)
+    if chosen:
+        # Re-fetch by id (fresh metadata and stream URLs), never by title.
+        track = await provider.resolve("track:" + str(chosen["id"]))
+    else:
+        track = await provider.resolve(query)
     if track["duration"] > Config.MAX_TRACK_MINUTES * 60:
         raise MusicError(f"Choose a track shorter than {Config.MAX_TRACK_MINUTES} minutes.")
     path = await provider.download(track)

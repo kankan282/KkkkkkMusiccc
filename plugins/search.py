@@ -9,6 +9,7 @@ from pyrogram.enums import ParseMode
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from core.clients import bot
 from helpers.api import provider
+from helpers.player import PLAY_ADMIN_ONLY, is_dj
 from helpers.catalog import MusicError
 from plugins.play import play_request
 
@@ -18,6 +19,8 @@ choices = {}
 async def search(client, message):
     if not message.from_user or len(message.command) < 2:
         return await message.reply_text('Use /search <song or artist>.')
+    if not await is_dj(client, message.chat.id, message.from_user):
+        return await message.reply_text(PLAY_ADMIN_ONLY)
     try:
         tracks = await provider.search(' '.join(message.command[1:]), 5)
     except MusicError as exc:
@@ -47,6 +50,13 @@ async def pick(client, query):
         return await query.answer('Search expired. Use /search again.', show_alert=True)
     if not query.message or choice['user'] != query.from_user.id or choice['chat'] != query.message.chat.id:
         return await query.answer('Run your own /search to choose a song.', show_alert=True)
+    # The exact result the admin tapped must play — nobody else may claim it.
+    if not await is_dj(client, query.message.chat.id, query.from_user):
+        return await query.answer('Only group admins can start songs.', show_alert=True)
+    selected = choice['tracks'][int(index)]
     choices.pop(token, None)
     await query.answer('♛ Your selection, Boss. Preparing it now…' if is_owner(query.from_user) else 'Preparing your song…')
-    await play_request(client, query.message, query='track:' + choice['tracks'][int(index)]['id'], requester=query.from_user)
+    # 'track:<id>' is an explicit lock: resolve() fetches this exact song by id
+    # and never re-runs a text search, so the chosen recording is what plays.
+    await play_request(client, query.message, query='track:' + selected['id'],
+                       requester=query.from_user, chosen=selected)
