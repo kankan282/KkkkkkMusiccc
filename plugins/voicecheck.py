@@ -152,8 +152,12 @@ async def voicecheck(client, message):
             except Exception:
                 runtime = None
             if runtime:
-                lines.append(f'{READY} Music source: YouTube only '
-                             f'(yt-dlp {version} · JS {runtime})')
+                detail = f'yt-dlp {version} · JS {runtime}'
+                if getattr(Config, 'YT_COOKIES_FILE', ''):
+                    detail += ' · cookies'
+                if getattr(Config, 'YT_PROXY', ''):
+                    detail += ' · proxy'
+                lines.append(f'{READY} Music source: YouTube only ({detail})')
             else:
                 lines.append(f'{QUESTION} Music source: YouTube only '
                              f'(yt-dlp {version}) but no JS runtime — some videos '

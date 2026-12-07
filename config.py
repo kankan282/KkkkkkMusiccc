@@ -100,6 +100,15 @@ class Config:
         MUSIC_SOURCE = "youtube"
     MUSIC_SOURCE = MUSIC_SOURCE.strip().lower()
 
+    # Optional: a path to a cookies.txt file exported from a browser. YouTube
+    # is stricter with datacenter IPs than with home connections, and a
+    # logged-in cookie file is the reliable way to get past "Sign in to
+    # confirm you are not a bot". Empty means never read cookies — the public
+    # repository must not ship any.
+    YT_COOKIES_FILE = _clean(os.getenv("YT_COOKIES_FILE", ""))
+    # Optional: a proxy URL for the same reason, e.g. http://user:pass@host:port
+    YT_PROXY = _clean(os.getenv("YT_PROXY", ""))
+
     @classmethod
     def missing_required(cls):
         required = ("API_ID", "API_HASH", "BOT_TOKEN", "STRING_SESSION", "MONGO_URL", "OWNER_ID")

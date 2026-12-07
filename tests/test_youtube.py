@@ -299,16 +299,18 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
         backup = self.failing_client('youtube down', 'youtube')
         module = self.build_api(catalogue, backup, mode='auto')
         await module.resolve_audio('some song')
-        backup.resolve.assert_awaited_once()
-        catalogue.resolve.assert_awaited_once()
+        # YouTube is searched first, fails, and the catalogue serves the song.
+        backup.search.assert_awaited()
+        catalogue.search.assert_awaited()
+        catalogue.resolve.assert_awaited()
 
     async def test_auto_prefers_youtube(self):
         catalogue = self.failing_client('catalogue down', 'jiosaavn')
         backup = self.working_client('youtube')
         module = self.build_api(catalogue, backup, mode='auto')
         await module.resolve_audio('some song')
-        backup.resolve.assert_awaited_once()
-        catalogue.resolve.assert_not_awaited()
+        backup.resolve.assert_awaited()
+        catalogue.search.assert_not_awaited()
 
     async def test_auto_reports_the_first_error_when_both_fail(self):
         catalogue = self.failing_client('catalogue exploded', 'jiosaavn')
@@ -388,6 +390,148 @@ class ProductionReadinessTests(unittest.TestCase):
     def test_download_keeps_the_configured_size_ceiling(self):
         provider = self.yt.YouTubeProvider(max_mb=7)
         self.assertEqual(provider.max_bytes, 7 * 1024 * 1024)
+
+
+class ResolveUrlTests(unittest.IsolatedAsyncioTestCase):
+    """A track id must become a watch URL, or yt-dlp answers 'not a valid URL'."""
+
+    async def asyncSetUp(self):
+        self.yt = load('yt_url', 'helpers/youtube.py')
+        self.patch = patch.dict(sys.modules, {'yt_dlp': fake_yt_dlp()})
+        self.patch.start()
+        FakeYDL.resolve_payload = {
+            'id': 'dQw4w9WgXcQ', 'title': 'Song', 'uploader': 'Label',
+            'duration': 200, 'webpage_url': 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'}
+        self.provider = self.yt.YouTubeProvider()
+
+    async def asyncTearDown(self):
+        self.patch.stop()
+
+    async def test_track_id_is_wrapped_into_a_watch_url(self):
+        FakeYDL.calls.clear()
+        await self.provider.resolve('track:dQw4w9WgXcQ')
+        target = FakeYDL.calls[-1][0]
+        self.assertEqual(target, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+        self.assertNotEqual(target, 'dQw4w9WgXcQ')
+
+    async def test_text_query_uses_the_search_row_without_a_second_fetch(self):
+        FakeYDL.search_payload = {'entries': [
+            {'id': 'dQw4w9WgXcQ', 'title': 'Song', 'uploader': 'Label', 'duration': 200}]}
+        FakeYDL.calls.clear()
+        track = await self.provider.resolve('some song')
+        self.assertEqual(track['id'], 'dQw4w9WgXcQ')
+        # One search call only: no expand-a-search-then-expand-again.
+        self.assertEqual(len(FakeYDL.calls), 1)
+        self.assertTrue(FakeYDL.calls[0][0].startswith('ytsearch'))
+
+    async def test_resolve_processes_the_result(self):
+        # process=False skipped the search expansion that caused the bug, so
+        # the provider must never ask for an unprocessed result.
+        seen = {}
+        original = FakeYDL.extract_info
+
+        def spy(self, target, download=False, process=True):
+            seen['process'] = process
+            seen['target'] = target
+            return FakeYDL.resolve_payload
+
+        FakeYDL.extract_info = spy
+        try:
+            await self.provider.resolve('track:dQw4w9WgXcQ')
+        finally:
+            FakeYDL.extract_info = original
+        self.assertTrue(seen.get('process'), 'process must not be False')
+        self.assertTrue(seen['target'].startswith('https://'))
+
+
+class ErrorMessageTests(unittest.TestCase):
+    """yt-dlp's stderr is jargon; members need an action they can take."""
+
+    def setUp(self):
+        self.yt = load('yt_msg', 'helpers/youtube.py')
+        self.explain = self.yt.YouTubeProvider._explain
+
+    def check(self, raw, expected):
+        self.assertEqual(self.explain(Exception(raw)), expected)
+
+    def test_private(self):
+        self.assertIn('private', self.explain(Exception('ERROR: Private video')))
+
+    def test_unavailable(self):
+        self.assertIn('unavailable', self.explain(Exception('Video unavailable')))
+
+    def test_age_restricted(self):
+        self.assertIn('sign-in', self.explain(Exception('Sign in to confirm your age')))
+
+    def test_bot_check_is_not_a_network_error(self):
+        message = self.explain(Exception('Sign in to confirm you are not a bot'))
+        self.assertIn('sign-in', message)
+
+    def test_network_failures_say_the_server_cannot_reach_youtube(self):
+        for raw in ('TLS/SSL connection has been closed',
+                    'Connection timed out',
+                    'Temporary failure in name resolution'):
+            self.assertIn('not reachable', self.explain(Exception(raw)))
+
+    def test_no_formats(self):
+        self.assertIn('no playable audio',
+                      self.explain(Exception('Requested format is not available')))
+
+    def test_unknown_failure_is_still_actionable(self):
+        self.assertIn('another result', self.explain(Exception('mystery failure')))
+
+
+class DurationTests(unittest.TestCase):
+    """Missing durations must never reject a good song."""
+
+    def setUp(self):
+        self.yt = load('yt_dur', 'helpers/youtube.py')
+
+    def test_seconds_coercion(self):
+        s = self.yt._seconds
+        self.assertEqual(s(None), 0)
+        self.assertEqual(s(''), 0)
+        self.assertEqual(s(200.9), 200)
+        self.assertEqual(s('200'), 200)
+        self.assertEqual(s('nonsense'), 0)
+        self.assertEqual(s(-1), 0)
+        self.assertEqual(s(float('nan')), 0)
+
+
+class ConfigOptionTests(unittest.TestCase):
+    """Optional cookies and proxy must be opt-in and never break a default run."""
+
+    def setUp(self):
+        import helpers.youtube as real
+        self.yt = load('yt_cfg', 'helpers/youtube.py')
+        self.real = real
+
+    def with_config(self, **values):
+        fake_config = types.SimpleNamespace(**values)
+        fake = {'config': types.SimpleNamespace(Config=fake_config)}
+        with patch.dict(sys.modules, fake):
+            return self.yt.YouTubeProvider._config_options()
+
+    def test_defaults_add_nothing(self):
+        self.assertEqual(self.with_config(), {})
+
+    def test_missing_cookie_file_is_ignored(self):
+        options = self.with_config(YT_COOKIES_FILE='/nowhere/cookies.txt')
+        self.assertNotIn('cookiefile', options)
+
+    def test_existing_cookie_file_is_used(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix='.txt') as handle:
+            options = self.with_config(YT_COOKIES_FILE=handle.name)
+        self.assertEqual(options['cookiefile'], handle.name)
+
+    def test_proxy_is_passed_through(self):
+        options = self.with_config(YT_PROXY='http://127.0.0.1:8080')
+        self.assertEqual(options['proxy'], 'http://127.0.0.1:8080')
+
+    def test_config_errors_never_break_the_run(self):
+        with patch.dict(sys.modules, {}):
+            self.assertEqual(self.yt.YouTubeProvider._config_options(), {})
 
 if __name__ == '__main__':
     unittest.main()

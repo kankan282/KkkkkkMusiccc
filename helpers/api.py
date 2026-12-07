@@ -134,15 +134,30 @@ async def _quality_gate(path, track, wanted, strict):
     return info
 
 
+# Flat search/expansion results often carry no duration at all. Treating a
+# missing value as 0 used to reject perfectly good songs, so it is handled as
+# "unknown" and checked after the download instead.
+UNKNOWN_DURATION = object()
+
+
 async def _fetch(client, target, strict):
     """Resolve one target on one client and return the playable file."""
     track = await client.resolve(target)
-    if track['duration'] > Config.MAX_TRACK_MINUTES * 60:
+    limit = Config.MAX_TRACK_MINUTES * 60
+    seconds = track.get('duration') or 0
+    if seconds and seconds > limit:
         raise MusicError(f'Choose a track shorter than {Config.MAX_TRACK_MINUTES} minutes.')
     wanted = min(Config.MUSIC_QUALITY, track.get('quality') or Config.MUSIC_QUALITY)
     path = await client.download(track)
-    await _quality_gate(path, track, wanted, strict)
-    duration = f"{track['duration'] // 60}:{track['duration'] % 60:02d}"
+    info = await _quality_gate(path, track, wanted, strict)
+    # The real length comes from the file itself, which is authoritative and
+    # works even when the listing had no duration.
+    real = int(info.get('duration') or 0) or seconds
+    if real > limit:
+        from pathlib import Path
+        Path(path).unlink(missing_ok=True)
+        raise MusicError(f'Choose a track shorter than {Config.MAX_TRACK_MINUTES} minutes.')
+    duration = f'{real // 60}:{real % 60:02d}' if real else '--:--'
     return path, track['title'], duration, track['link'], track['thumbnail']
 
 
@@ -178,26 +193,75 @@ def _plan(query, chosen):
     return [(client, query) for client in sources]
 
 
+async def _try_search_fallbacks(query, sources, strict):
+    """Search, then try results in order until one really plays.
+
+    One video being private, region-locked or silent used to fail the whole
+    request even though the next search hit was perfect. Trying a few is what
+    turns "could not open that video" into a song.
+    """
+    errors = []
+    for client in sources:
+        try:
+            found = await client.search(query, 5)
+        except MusicError as exc:
+            errors.append(exc)
+            continue
+        for track in found:
+            try:
+                return await _fetch(client, 'track:' + str(track['id']), strict)
+            except MusicError as exc:
+                errors.append(exc)
+                log.info('YouTube result %s unusable (%s); trying the next one',
+                         track.get('id'), exc)
+                continue
+    if errors:
+        raise errors[0]
+    raise MusicError(f'No song matched “{query[:60]}”. '
+                     'Try “song name artist”, or use /search to pick from results.')
+
+
 async def resolve_audio(query, _iv=False, chosen=None):
     """Resolve a request to a local file, trying every enabled source."""
     if _iv:
         raise MusicError('This bot plays audio only. Video playback is not supported.')
 
     strict = bool(chosen) or query.startswith('track:')
-    attempts = _plan(query, chosen)
-    if not attempts:
+    sources = wanted_sources()
+    if not sources:
         raise MusicError(
             'No music source is available. YouTube audio needs yt-dlp, which '
             'is missing from this deployment.'
         )
+
+    # A plain text request benefits from retrying other search hits, because a
+    # dead video is a property of that video, not of the song.
+    if not chosen and not query.startswith('track:'):
+        return await _try_search_fallbacks(query, sources, strict)
+
     errors = []
-    for client, target in attempts:
+    for client, target in _plan(query, chosen):
         try:
             return await _fetch(client, target, strict)
         except MusicError as exc:
             errors.append(exc)
-            if len(attempts) > 1:
-                log.info('%s could not serve %r (%s); trying the next source',
-                         type(client).__name__, query[:60], exc)
+            log.info('%s could not serve %r (%s); trying the next source',
+                     type(client).__name__, query[:60], exc)
             continue
+
+    # The picked video itself is broken (deleted, private, region-locked). The
+    # admin's intent was this song, so try a fresh search for it rather than
+    # failing outright — and never silently substitute: the reply names the
+    # alternative through the normal "now playing" card.
+    if chosen:
+        title = (chosen.get('title') or '').strip()
+        artist = (chosen.get('artist') or '').strip()
+        retry = ' '.join(part for part in (title, artist) if part)
+        if retry:
+            log.info('Picked track %s failed; searching again for %r',
+                     chosen.get('id'), retry)
+            try:
+                return await _try_search_fallbacks(retry, sources, strict=False)
+            except MusicError:
+                pass
     raise errors[0]

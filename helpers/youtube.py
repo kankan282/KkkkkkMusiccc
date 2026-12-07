@@ -41,6 +41,22 @@ def _safe_id(value):
     return bool(re.fullmatch(r'[A-Za-z0-9_-]{6,20}', str(value or '')))
 
 
+def _seconds(value):
+    """Coerce whatever yt-dlp reports as a duration into whole seconds.
+
+    Flat listings sometimes return None, a float, or a numeric string; the
+    previous ``int(... or 0)`` raised on the float case and produced 0 (which
+    then looked like a zero-length song) on the others.
+    """
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not seconds or seconds != seconds or seconds < 0:  # None, '', NaN, negative
+        return 0
+    return int(seconds)
+
+
 class YouTubeProvider:
     """Search YouTube and download one audio stream per video id."""
 
@@ -85,6 +101,34 @@ class YouTubeProvider:
         }
 
     @staticmethod
+    def _config_options():
+        """Optional cookies / proxy from the environment.
+
+        Both are off by default. They exist because YouTube treats datacenter
+        IPs much more harshly than home connections, and on some hosts the
+        only way past "Sign in to confirm you are not a bot" is a cookie file
+        or an outbound proxy. Neither is ever committed to the repository.
+        """
+        options = {}
+        try:
+            from config import Config
+            cookies = getattr(Config, 'YT_COOKIES_FILE', '') or ''
+            proxy = getattr(Config, 'YT_PROXY', '') or ''
+        except Exception:
+            return options
+        if cookies:
+            from pathlib import Path
+            if Path(cookies).is_file():
+                options['cookiefile'] = cookies
+                log.info('YouTube: using cookie file %s', cookies)
+            else:
+                log.warning('YouTube: YT_COOKIES_FILE set but %s is not readable', cookies)
+        if proxy:
+            options['proxy'] = proxy
+            log.info('YouTube: routing through the configured proxy')
+        return options
+
+    @staticmethod
     def js_runtime():
         """Name of the JavaScript runtime yt-dlp found, or None.
 
@@ -122,6 +166,7 @@ class YouTubeProvider:
         import yt_dlp
 
         options = dict(self._base_options())
+        options.update(self._config_options())
         # Flat extraction returns the result list without visiting every video:
         # much faster, and enough to render a picker.
         options.update(extract_flat='in_playlist', skip_download=True)
@@ -137,7 +182,7 @@ class YouTubeProvider:
         for entry in info.get('entries') or []:
             if not entry or not _safe_id(entry.get('id')):
                 continue
-            duration = int(entry.get('duration') or 0)
+            duration = _seconds(entry.get('duration'))
             tracks.append({
                 'id': entry['id'],
                 'title': _clean_title(entry.get('title')),
@@ -168,39 +213,74 @@ class YouTubeProvider:
             video_id = query[6:]
             if not _safe_id(video_id):
                 raise MusicError('Invalid YouTube video ID.')
-            return await asyncio.to_thread(self._resolve_blocking, video_id)
-        url = None
+            # A bare id is not a URL yt-dlp accepts, so wrap it. Skipping the
+            # search here also means a pick costs one request, not three.
+            return await asyncio.to_thread(self._resolve_blocking,
+                                           self._watch_url(video_id))
         if '://' in query:
             if not re.search(r'(?:youtube\.com|youtu\.be)/', query):
                 raise MusicError('Use a YouTube link, or search by song name.')
-            url = query
-        if url is None:
-            matches = await self.search(query, 1)
-            if not matches:
-                raise MusicError(f'No song matched “{query[:60]}” anywhere.')
-            return await asyncio.to_thread(self._resolve_blocking, matches[0]['id'])
-        return await asyncio.to_thread(self._resolve_blocking, url)
+            return await asyncio.to_thread(self._resolve_blocking, query)
+        matches = await self.search(query, 1)
+        if not matches:
+            raise MusicError(f'No song matched “{query[:60]}” anywhere.')
+        # The search row already carries title, artist and duration, so hand
+        # it straight back. The download step fetches metadata itself.
+        return matches[0]
+
+    @staticmethod
+    def _watch_url(video_id):
+        return f'https://www.youtube.com/watch?v={video_id}'
+
+    @staticmethod
+    def _explain(exc):
+        """Turn yt-dlp's stderr into something a group member can act on.
+
+        Order matters here: yt-dlp's "Requested format is not available"
+        contains both 'format' and 'available', so the format case has to be
+        checked before the generic unavailability one.
+        """
+        text = str(exc).lower()
+        if 'private' in text:
+            return 'That video is private. Pick another result.'
+        if 'sign in' in text or 'not a bot' in text or 'age-restricted' in text:
+            return 'That video needs a sign-in. Pick another result.'
+        if any(t in text for t in ('timed out', 'timeout', 'connection', 'ssl',
+                                   'temporary failure', 'network', 'name resolution')):
+            return ('YouTube is not reachable from this server right now. '
+                    'Try again in a moment.')
+        if 'unsupported url' in text or 'is not a valid url' in text:
+            return 'That link is not a YouTube video.'
+        if 'format' in text:
+            return 'That video has no playable audio. Pick another result.'
+        if 'unavailable' in text or 'not available' in text:
+            return 'That video is unavailable. Pick another result.'
+        return 'YouTube could not open that video. Try another result.'
 
     def _resolve_blocking(self, target):
         import yt_dlp
 
         options = dict(self._base_options())
+        options.update(self._config_options())
+        # process=False skipped the expansion that turns a search or a redirect
+        # into a real video, which is exactly how "could not open that video"
+        # happened. Let yt-dlp process the result and index the generator
+        # properly when it is a playlist-shaped response.
         options.update(skip_download=True, format='bestaudio/best')
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.sanitize_info(
-                    ydl.extract_info(target, download=False, process=False)
-                ) or {}
-                if info.get('_type') == 'url' or 'entries' in info:
-                    # A search/link expansion: take the first real video.
-                    entries = info.get('entries') or []
-                    info = entries[0] if entries else {}
+                info = ydl.sanitize_info(ydl.extract_info(target, download=False)) or {}
+                if info.get('_type') in ('playlist', 'multi_video') or 'entries' in info:
+                    # entries can be a lazy generator; indexing it raised.
+                    first = next((e for e in (info.get('entries') or []) if e), None)
+                    info = first or {}
         except Exception as exc:
-            log.warning('YouTube resolve failed for %r (%s)', target, type(exc).__name__)
-            raise MusicError('The YouTube backup source could not open that video.') from exc
+            log.warning('YouTube resolve failed for %r (%s): %s',
+                        target, type(exc).__name__, str(exc)[:200])
+            raise MusicError(self._explain(exc)) from exc
         if not _safe_id(info.get('id')):
             raise MusicError('No matching song found on YouTube. Try a song and artist name.')
-        duration = int(info.get('duration') or 0)
+        duration = _seconds(info.get('duration'))
         return {
             'id': info['id'],
             'title': _clean_title(info.get('title')),
@@ -251,14 +331,19 @@ class YouTubeProvider:
         # m4a so the voice engine receives the same container as JioSaavn.
         target_template = str(self.directory / f'yt_{video_id}.%(ext)s')
         options = dict(self._base_options())
+        options.update(self._config_options())
         options.update(
-            format='bestaudio[ext=m4a]/bestaudio/best',
+            # Prefer an already-AAC stream: m4a is what the voice engine
+            # wants, and taking it as-is avoids a lossy re-encode.
+            format='bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio/best',
             outtmpl=target_template,
             overwrites=True,
+            # 'best' remuxes into the best matching container instead of
+            # re-encoding, so the audio the listener hears is the audio
+            # YouTube served. preferredquality only ever caused a transcode.
             postprocessors=[{
                 'key': 'FFmpegExtractAudio',
-                'preferredcodec': 'm4a',
-                'preferredquality': str(min(self.quality, 320)),
+                'preferredcodec': 'best',
             }],
         )
 
@@ -269,32 +354,44 @@ class YouTubeProvider:
                     raise MusicError('This track exceeds the configured download size limit.')
 
         options['progress_hooks'] = [size_hook]
+        path = None
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.extract_info(f'https://www.youtube.com/watch?v={video_id}',
-                                        download=True)
-                info = ydl.sanitize_info(info) or {}
-                path = info.get('requested_downloads', [{}])[0].get('filepath')
-                if not path:
+                info = ydl.sanitize_info(
+                    ydl.extract_info(self._watch_url(video_id), download=True)
+                ) or {}
+                # After post-processing the real file is reported per download,
+                # under 'filepath' (not 'filename', which is what a pre-process
+                # list contained). Fall back through the other known keys.
+                for entry in info.get('requested_downloads') or []:
+                    candidate = entry.get('filepath') or entry.get('filename')
+                    if candidate and Path(candidate).exists():
+                        path = candidate
+                        break
+                if path is None:
                     path = ydl.prepare_filename(info)
         except MusicError:
             raise
         except Exception as exc:
-            log.warning('YouTube download failed for %s (%s)', video_id, type(exc).__name__)
-            raise MusicError('Could not download this song from YouTube. Try another result.') from exc
-        candidate = Path(path)
-        if not candidate.exists():
-            # The post-processor may have changed the extension.
+            log.warning('YouTube download failed for %s (%s): %s',
+                        video_id, type(exc).__name__, str(exc)[:200])
+            raise MusicError(self._explain(exc)) from exc
+
+        candidate = Path(path) if path else None
+        if candidate is None or not candidate.exists():
+            # The post-processor may have changed the extension (.webm -> .m4a).
             for sibling in self.directory.glob(f'yt_{video_id}.*'):
-                if sibling.suffix != '.part':
+                if sibling.suffix not in ('.part', '.ytdl'):
                     candidate = sibling
                     break
-        if not candidate.exists() or candidate.stat().st_size < 1024:
-            raise MusicError('The YouTube download was empty or incomplete.')
+        if candidate is None or not candidate.exists() or candidate.stat().st_size < 1024:
+            raise MusicError('The YouTube download was empty or incomplete. '
+                             'Try another result.')
         if candidate.stat().st_size > self.max_bytes:
             candidate.unlink(missing_ok=True)
             raise MusicError('This track exceeds the configured download size limit.')
         return str(candidate)
+
 
     async def close(self):
         tasks = list(self.inflight.values())
