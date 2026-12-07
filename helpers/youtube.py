@@ -44,6 +44,9 @@ def _safe_id(value):
 class YouTubeProvider:
     """Search YouTube and download one audio stream per video id."""
 
+    # Identifies this provider in track dicts and in /search picks.
+    source_name = 'youtube'
+
     def __init__(self, directory='downloads', quality=320, max_mb=40):
         self.directory = Path(directory)
         self.quality = quality
@@ -65,10 +68,40 @@ class YouTubeProvider:
             'retries': 3,
             'extractor_retries': 2,
             'cachedir': '/tmp/yt-dlp-cache',
-            # A plain web client avoids the sign-in walls the TV/Android
-            # clients hit, and needs no cookies or account.
-            'extractor_args': {'youtube': {'player_client': ['web_safari']}},
+            # Do NOT pin a player client. yt-dlp picks a working default and,
+            # when no JavaScript runtime is installed, automatically falls back
+            # to its jseless client instead of failing on a PO-token wall.
+            # Pinning 'web_safari' here (as an earlier version did) forced a
+            # client that requires a PO token and no JS runtime in the image,
+            # so every download 403'd in production while working locally.
+            'extractor_args': {'youtube': {'player_client': ['default']}},
+            # Modest throttle: YouTube rate-limits bursts from one IP, and a
+            # music bot downloads several tracks in a row.
+            'sleep_interval_requests': 0.5,
+            'concurrent_fragment_downloads': 1,
+            'http_headers': {
+                'Accept-Language': 'en-US,en;q=0.9',
+            },
         }
+
+    @staticmethod
+    def js_runtime():
+        """Name of the JavaScript runtime yt-dlp found, or None.
+
+        yt-dlp needs one to solve YouTube's player signatures. Without it
+        extraction still works but silently loses some formats, so the
+        deployment check reports which case it is in.
+        """
+        try:
+            import yt_dlp  # noqa: F401  (populates the runtime registry)
+            from yt_dlp.globals import supported_js_runtimes
+            for name, runtime_cls in supported_js_runtimes.value.items():
+                info = getattr(runtime_cls(path=None), 'info', None)
+                if info is not None and getattr(info, 'supported', False):
+                    return f'{info.name} {info.version}'
+        except Exception:
+            pass
+        return None
 
     # -- search ------------------------------------------------------------
     async def search(self, query, limit=5, strict=False):

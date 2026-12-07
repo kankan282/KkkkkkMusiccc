@@ -196,7 +196,7 @@ class ResolveTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
-    """helpers.api must fall back to YouTube only when the catalogue fails."""
+    """helpers.api must follow Config.MUSIC_SOURCE exactly."""
 
     async def asyncSetUp(self):
         self._patchers = []
@@ -205,19 +205,18 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
         for patcher in reversed(self._patchers):
             patcher.stop()
 
-    def build_api(self, catalogue, backup):
+    def build_api(self, catalogue, backup, mode='youtube'):
         """Load helpers/api.py with both sources faked for the whole test.
 
         api.py imports probe_audio lazily inside the quality gate, so the fake
-        helpers.media must stay visible for the duration of every await, not
-        just while the module is exec'd.
+        helpers.media must stay visible for every await, not just exec_module.
         """
         fake = {
             'config': types.SimpleNamespace(Config=types.SimpleNamespace(
-                MUSIC_QUALITY=320, MAX_DOWNLOAD_MB=40, MAX_TRACK_MINUTES=30)),
+                MUSIC_QUALITY=320, MAX_DOWNLOAD_MB=40, MAX_TRACK_MINUTES=30,
+                MUSIC_SOURCE=mode)),
             'helpers.catalog': types.SimpleNamespace(
-                MusicClient=lambda **k: catalogue,
-                MusicError=MusicError),
+                MusicClient=lambda **k: catalogue, MusicError=MusicError),
             'helpers.media': types.SimpleNamespace(
                 probe_audio=AsyncMock(return_value={'duration': 100, 'bitrate': 320000,
                                                     'sample_rate': 44100, 'channels': 2})),
@@ -230,84 +229,165 @@ class CrossSourceTests(unittest.IsolatedAsyncioTestCase):
         spec = importlib.util.spec_from_file_location('api_multi', ROOT / 'helpers/api.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        module._catalogue = catalogue
         module._youtube = backup
         return module
 
     @staticmethod
-    def track(source='jiosaavn', tid='abc12345'):
+    def track(source='youtube', tid='dQw4w9WgXcQ'):
         return {'id': tid, 'title': 'Song', 'artist': 'Artist', 'duration': 100,
                 'album': '', 'year': '', 'play_count': None,
                 'link': 'https://example.com', 'thumbnail': '',
                 'encrypted_url': None, 'quality': 320, 'source': source}
 
     @classmethod
-    def failing_client(cls, message):
-        return types.SimpleNamespace(
+    def failing_client(cls, message, source):
+        client = types.SimpleNamespace(
             resolve=AsyncMock(side_effect=MusicError(message)),
+            search=AsyncMock(side_effect=MusicError(message)),
             download=AsyncMock(return_value='f.m4a'),
             close=AsyncMock())
+        client.source_name = source
+        return client
 
     @classmethod
-    def working_client(cls, source='youtube'):
-        return types.SimpleNamespace(
-            resolve=AsyncMock(return_value=cls.track(source)),
+    def working_client(cls, source):
+        client = types.SimpleNamespace(
+            resolve=AsyncMock(side_effect=lambda t: cls.track(source, t.split(':')[-1])),
+            search=AsyncMock(return_value=[cls.track(source, 'abc123')]),
             download=AsyncMock(return_value='f.m4a'),
             close=AsyncMock())
+        client.source_name = source
+        return client
 
-    async def test_catalogue_failure_falls_back_to_youtube(self):
-        catalogue = self.failing_client('catalogue down')
-        backup = self.working_client()
-        module = self.build_api(catalogue, backup)
-        result = await module.resolve_audio('some song')
-        self.assertEqual(result[1], 'Song')
-        catalogue.resolve.assert_awaited_once()
-        backup.resolve.assert_awaited_once()
-        backup.download.assert_awaited_once()
-
-    async def test_catalogue_success_never_touches_youtube(self):
-        catalogue = types.SimpleNamespace(
-            resolve=AsyncMock(return_value=self.track()),
-            download=AsyncMock(return_value='f.m4a'), close=AsyncMock())
-        backup = self.working_client()
-        module = self.build_api(catalogue, backup)
+    # -- default mode: YouTube only ------------------------------------
+    async def test_youtube_only_never_touches_the_catalogue(self):
+        catalogue = self.working_client('jiosaavn')
+        backup = self.working_client('youtube')
+        module = self.build_api(catalogue, backup, mode='youtube')
         await module.resolve_audio('some song')
+        backup.resolve.assert_awaited_once()
+        catalogue.resolve.assert_not_awaited()
+
+    async def test_youtube_only_failure_does_not_fall_back(self):
+        catalogue = self.working_client('jiosaavn')
+        backup = self.failing_client('youtube down', 'youtube')
+        module = self.build_api(catalogue, backup, mode='youtube')
+        with self.assertRaises(MusicError):
+            await module.resolve_audio('some song')
+        catalogue.resolve.assert_not_awaited()
+
+    async def test_missing_yt_dlp_is_reported_clearly(self):
+        catalogue = self.working_client('jiosaavn')
+        module = self.build_api(catalogue, None, mode='youtube')
+        with self.assertRaises(MusicError) as caught:
+            await module.resolve_audio('some song')
+        self.assertIn('yt-dlp', str(caught.exception))
+
+    # -- jiosaavn mode -------------------------------------------------
+    async def test_catalogue_mode_never_touches_youtube(self):
+        catalogue = self.working_client('jiosaavn')
+        backup = self.working_client('youtube')
+        module = self.build_api(catalogue, backup, mode='jiosaavn')
+        await module.resolve_audio('some song')
+        catalogue.resolve.assert_awaited_once()
         backup.resolve.assert_not_awaited()
 
+    # -- auto mode -----------------------------------------------------
+    async def test_auto_falls_back_to_the_catalogue(self):
+        catalogue = self.working_client('jiosaavn')
+        backup = self.failing_client('youtube down', 'youtube')
+        module = self.build_api(catalogue, backup, mode='auto')
+        await module.resolve_audio('some song')
+        backup.resolve.assert_awaited_once()
+        catalogue.resolve.assert_awaited_once()
+
+    async def test_auto_prefers_youtube(self):
+        catalogue = self.failing_client('catalogue down', 'jiosaavn')
+        backup = self.working_client('youtube')
+        module = self.build_api(catalogue, backup, mode='auto')
+        await module.resolve_audio('some song')
+        backup.resolve.assert_awaited_once()
+        catalogue.resolve.assert_not_awaited()
+
+    async def test_auto_reports_the_first_error_when_both_fail(self):
+        catalogue = self.failing_client('catalogue exploded', 'jiosaavn')
+        backup = self.failing_client('youtube exploded', 'youtube')
+        module = self.build_api(catalogue, backup, mode='auto')
+        with self.assertRaises(MusicError) as caught:
+            await module.resolve_audio('some song')
+        self.assertIn('youtube exploded', str(caught.exception))
+
+    # -- picks ---------------------------------------------------------
     async def test_pick_stays_on_its_own_source(self):
         catalogue = self.working_client('jiosaavn')
         backup = self.working_client('youtube')
-        module = self.build_api(catalogue, backup)
-        chosen = self.track('youtube', 'dQw4w9WgXcQ')
-        await module.resolve_audio('track:dQw4w9WgXcQ', chosen=chosen)
-        # The YouTube pick must not be re-resolved against the catalogue.
-        catalogue.resolve.assert_not_awaited()
+        module = self.build_api(catalogue, backup, mode='auto')
+        await module.resolve_audio('track:dQw4w9WgXcQ',
+                                  chosen=self.track('youtube', 'dQw4w9WgXcQ'))
         backup.resolve.assert_awaited_once_with('track:dQw4w9WgXcQ')
+        catalogue.resolve.assert_not_awaited()
 
-    async def test_catalogue_pick_stays_on_the_catalogue(self):
+    async def test_catalogue_pick_honoured_even_in_youtube_mode(self):
+        # A stale /search pick from the catalogue still plays as picked; it is
+        # never silently swapped for a different recording.
         catalogue = self.working_client('jiosaavn')
         backup = self.working_client('youtube')
-        module = self.build_api(catalogue, backup)
-        chosen = self.track('jiosaavn', 'abc12345')
-        await module.resolve_audio('track:abc12345', chosen=chosen)
-        catalogue.resolve.assert_awaited_once_with('track:abc12345')
+        module = self.build_api(catalogue, backup, mode='youtube')
+        await module.resolve_audio('track:abc123',
+                                  chosen=self.track('jiosaavn', 'abc123'))
+        catalogue.resolve.assert_awaited_once_with('track:abc123')
         backup.resolve.assert_not_awaited()
 
-    async def test_both_failing_reports_the_catalogue_error(self):
-        catalogue = self.failing_client('primary exploded')
-        backup = self.failing_client('backup exploded')
-        module = self.build_api(catalogue, backup)
-        with self.assertRaises(MusicError) as caught:
-            await module.resolve_audio('some song')
-        self.assertIn('primary exploded', str(caught.exception))
+    # -- search --------------------------------------------------------
+    async def test_search_merges_sources_in_auto_mode(self):
+        catalogue = self.working_client('jiosaavn')
+        backup = self.working_client('youtube')
+        module = self.build_api(catalogue, backup, mode='auto')
+        results = await module.search_songs('song', 5)
+        self.assertEqual({r['source'] for r in results}, {'youtube', 'jiosaavn'})
 
-    async def test_youtube_absent_means_catalogue_only(self):
-        catalogue = types.SimpleNamespace(
-            resolve=AsyncMock(return_value=self.track()),
-            download=AsyncMock(return_value='f.m4a'), close=AsyncMock())
-        module = self.build_api(catalogue, None)
-        await module.resolve_audio('some song')
-        catalogue.resolve.assert_awaited_once()
+    async def test_search_is_youtube_only_in_default_mode(self):
+        catalogue = self.working_client('jiosaavn')
+        backup = self.working_client('youtube')
+        module = self.build_api(catalogue, backup, mode='youtube')
+        results = await module.search_songs('song', 5)
+        self.assertEqual([r['source'] for r in results], ['youtube'])
+        catalogue.search.assert_not_awaited()
 
+
+
+class ProductionReadinessTests(unittest.TestCase):
+    """Guard the settings that fail only in production, never locally."""
+
+    def setUp(self):
+        self.yt = load('yt_prod', 'helpers/youtube.py')
+        self.options = self.yt.YouTubeProvider._base_options()
+
+    def test_no_player_client_is_pinned(self):
+        # Pinning 'web_safari' forced a client that needs a PO token and a
+        # JavaScript runtime, so downloads worked locally but 403'd in the
+        # Docker image. Letting yt-dlp choose keeps the jseless fallback.
+        clients = self.options['extractor_args']['youtube']['player_client']
+        self.assertEqual(clients, ['default'])
+
+    def test_cookie_sources_are_not_used(self):
+        # The repo is public; never read cookies from a browser profile.
+        self.assertNotIn('cookiesfrombrowser', self.options)
+        self.assertNotIn('cookiefile', self.options)
+
+    def test_playlist_expansion_is_disabled(self):
+        # A search hit with playlist metadata must not turn into a queue dump.
+        self.assertTrue(self.options['noplaylist'])
+
+    def test_js_runtime_probe_never_raises(self):
+        # It runs during image build and /voicecheck; a raise would break both.
+        result = self.yt.YouTubeProvider.js_runtime()
+        self.assertTrue(result is None or isinstance(result, str), result)
+
+    def test_download_keeps_the_configured_size_ceiling(self):
+        provider = self.yt.YouTubeProvider(max_mb=7)
+        self.assertEqual(provider.max_bytes, 7 * 1024 * 1024)
 
 if __name__ == '__main__':
     unittest.main()
