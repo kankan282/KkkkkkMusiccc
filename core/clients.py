@@ -121,6 +121,8 @@ class VoiceClient:
         # Must be a direct pyrogram.Client instance so PyTgCalls recognizes its package_name ('pyrogram').
         self.userbot = userbot
         self.vcbot = PyTgCalls(self.userbot, cache_duration=100)
+        # auto_start stays off: we create the chat ourselves so a refusal is
+        # reported with the account that actually failed.
         self.call_config = GroupCallConfig(auto_start=False)
         self.is_started = False
         atexit.register(self.release_native)
@@ -153,6 +155,19 @@ class VoiceClient:
 
     async def leave_vc(self, _cid):
         return await self.vcbot.leave_call(_cid)
+
+    async def in_call(self, _cid):
+        """True when the assistant currently has a session for this chat."""
+        try:
+            return _cid in {_c.chat_id for _c in (await self.vcbot.calls).values()}
+        except Exception:
+            return False
+
+    async def mute(self, _cid):
+        return await self.vcbot.mute(_cid)
+
+    async def unmute(self, _cid):
+        return await self.vcbot.unmute(_cid)
 
     async def pause_stream(self, _cid):
         return await self.vcbot.pause(_cid)

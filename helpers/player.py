@@ -1,4 +1,5 @@
 """Shared playback transitions and controls."""
+import asyncio
 import logging
 from pyrogram.enums import ChatMemberStatus, ParseMode
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -42,20 +43,38 @@ async def announce(chat_id, track):
 
 async def advance(chat_id, manual=False):
     """Caller holds the chat lock. Failed tracks are discarded, not retried forever."""
+    from helpers.voice_join import describe_join_error, join_voice_chat
+
     track = advance_queue(chat_id, manual)
     while track:
         try:
-            await voice.join_vc(chat_id, track['media_stream'])
-        except Exception:
-            log.exception("Unable to play next track in chat %s", chat_id)
+            # The lock is held, so never wait on Telegram here: a stalled join
+            # would freeze /stop, /skip and every later /play in this chat.
+            await join_voice_chat(voice, chat_id, track['media_stream'])
+        except Exception as exc:
+            reason = describe_join_error(exc)
+            log.warning("Unable to play next track in chat %s (%s): %s",
+                        chat_id, type(exc).__name__, reason)
             queues[chat_id].pop(0)
             track = queues[chat_id][0] if queues[chat_id] else None
+            if track is None:
+                await stop_playback(chat_id)
+                # 0.5s budget only: the lock must not be held for a message send.
+                asyncio.create_task(_announce_end(chat_id, str(reason)))
+                return
             continue
         await mark_active(chat_id, track['stream_type'])
         background_notice(announce(chat_id, track))
         return
     await stop_playback(chat_id)
-    await bot.send_message(chat_id, "Queue finished. Left the voice chat.")
+    asyncio.create_task(_announce_end(chat_id, "Queue finished. Left the voice chat."))
+
+
+async def _announce_end(chat_id, text):
+    try:
+        await bot.send_message(chat_id, text)
+    except Exception:
+        log.warning("Could not announce the end of the queue in %s", chat_id)
 
 
 def queue_text(chat_id):
