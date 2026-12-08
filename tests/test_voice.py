@@ -8,7 +8,7 @@ from pyrogram import errors
 from pyrogram.enums import ChatMemberStatus as S
 
 from helpers import voice_chat, voice_join
-from helpers.catalog import MusicError
+from helpers.errors import MusicError
 
 
 def admin(manage_voice=True, invite=True):

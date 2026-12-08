@@ -46,7 +46,7 @@ def home_buttons(username, support, owner=False, channel=''):
 PAGES = {
     'listen': ('01 · Discover & listen', '<blockquote>/play song name\n/search song or artist</blockquote>\n'
                'Play a song directly or choose from five search results. You can also reply to an audio file with /play.\n\n'
-               'Songs are streamed from YouTube, so almost anything you can name is available.\n\n'
+               'Songs come from YouTube: send a name or a link and the bot finds the audio.\n\n'
                '<blockquote expandable><b>Your first session</b>\n'
                '1. Add the bot to your group.\n2. Give it the permissions needed to manage voice chats and invite the assistant.\n'
                '3. Open a voice chat and send /play.\n4. Join the voice chat to listen on your phone or computer.</blockquote>'),

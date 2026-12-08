@@ -10,7 +10,7 @@ from core.clients import bot, assistant, voice
 from database.chats import save_chat
 from database.users import increment_play_count, save_user
 from helpers.api import resolve_audio
-from helpers.catalog import MusicError
+from helpers.errors import MusicError
 from helpers.media import validate_audio
 from helpers.assistant_join import ensure_assistant_joined
 from helpers.player import PLAY_ADMIN_ONLY, controls, is_dj
@@ -58,7 +58,12 @@ async def prepare_request(client, message, query, requester, version, chosen=Non
     reply = message.reply_to_message if query is None else None
     attachment = (reply.audio or reply.voice) if reply else None
     if not attachment and query is None and len(message.command) < 2:
-        return await message.reply_text('◇ Set the mood\n\n/play song name\nOr reply to an audio file with /play.')
+        return await message.reply_text(
+            '◇ Set the mood\n\n'
+            '/play song name\n'
+            '/play https://youtu.be/…\n'
+            '/play <an MP3 link from this bot>\n'
+            'Or reply to an audio file with /play.')
     status = await message.reply_text('♛ Welcome, Boss. Preparing your selection…' if is_owner(user) else '◇ Finding your sound…')
     try:
         if attachment:
@@ -91,7 +96,7 @@ async def prepare_request(client, message, query, requester, version, chosen=Non
             link, thumbnail = '', 'assets/lounge.jpg'
         else:
             path, title, duration, link, thumbnail = await resolve_audio(
-                query or ' '.join(message.command[1:]), chosen=chosen)
+                query or _request_text(message), chosen=chosen)
         stream = MediaStream(str(path), video_flags=MediaStream.Flags.IGNORE,
                              audio_parameters=AudioQuality.STUDIO)
         async with chat_locks[chat_id]:
@@ -132,6 +137,28 @@ async def prepare_request(client, message, query, requester, version, chosen=Non
         await save_chat(chat_id)
     except Exception:
         log.warning('Playback started; statistics could not be saved')
+
+
+def _request_text(message):
+    """The text of a /play request, with a pasted link kept intact.
+
+    Pyrogram splits "song name https://youtu.be/x" into command tokens the
+    same way the shell would, so plain ' '.join() is fine for a name. A link
+    is different: Telegram also appends "+" from forwarded text and the URL
+    may arrive percent-encoded, and join() would silently cut it at a space.
+    Reading the raw message text instead keeps the link whole.
+    """
+    raw = (getattr(message, 'text', None) or '').strip()
+    command = getattr(message, 'command', None) or []
+    if not raw:
+        return ' '.join(command[1:])
+    # Drop the command word itself, then the bot mention if present.
+    parts = raw.split(None, 1)
+    rest = parts[1] if len(parts) > 1 else ''
+    tokens = rest.split()
+    while tokens and tokens[0].startswith('/'):
+        tokens.pop(0)
+    return ' '.join(tokens).strip()
 
 
 def _assistant_label():

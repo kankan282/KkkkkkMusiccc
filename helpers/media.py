@@ -3,7 +3,7 @@ import asyncio
 import json
 import logging
 import math
-from helpers.catalog import MusicError
+from helpers.errors import MusicError
 
 log = logging.getLogger(__name__)
 
@@ -50,11 +50,11 @@ async def validate_audio(path, max_duration=3600):
 async def assert_good_quality(path, wanted_kbps=320):
     """Raise when the downloaded file is clearly below the requested bitrate.
 
-    JioSaavn serves 96 kbps AAC for plenty of catalogue entries even when the
-    metadata claims 320. Silently playing that is what "quality is bad" feels
-    like, so surface it instead of pretending the request was honoured.
+    Downloader APIs happily return a 96 kbps rip even when the request asked
+    for 320. Silently playing that is what "quality is bad" feels like, so
+    surface it instead of pretending the request was honoured.
     """
-    from helpers.catalog import MusicError as _MusicError
+    from helpers.errors import MusicError as _MusicError
 
     try:
         info = await probe_audio(path)

@@ -7,7 +7,7 @@ Yeh repo ab **100% SANA X MUSIC** hai — saare bot files repo ke **root (`/`)**
 - **Railway Variables mein daalne hain:** `BOT_TOKEN`, `API_HASH`, `MONGO_URL`, `STRING_SESSION`
 - **STRING_SESSION:** Tumhara session **Telethon (DC 5)** format ka tha — ab `helpers/session_convert.py` startup par use **auto-convert** kar lega, toh tum apna Telethon string jaisa hai waisa hi Variable mein daal sakte ho (Pyrogram bhi chalega).
 - **MONGO_URL:** Atlas ke `<password>` placeholder ke `< >` hata kar password likhna.
-- **Music Source:** Direct JioSaavn — na YouTube cookies, na koi paid Music API key.
+- **Music Source:** YouTube MP3 downloader API — `DOWNLOADER_API_URL` set karna zaroori hai (Railway Variables mein).
 
 ---
 
