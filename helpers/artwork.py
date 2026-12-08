@@ -10,6 +10,8 @@ from helpers.version import BOT_NAME
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / 'downloads'
+# YouTube's image hosts. JioSaavn's CDN was removed with the catalogue.
+_ARTWORK_HOSTS = ('ytimg.com', 'ggpht.com', 'googleusercontent.com')
 _slots = asyncio.Semaphore(2)
 _jobs = {}
 _notices = set()
@@ -28,7 +30,13 @@ async def _build(track):
         local_cover = None
         try:
             parsed = urlparse(source)
-            if parsed.scheme == 'https' and (parsed.hostname or '').endswith('.saavncdn.com'):
+            # Only fetch artwork from hosts the bot uses for thumbnails. The
+            # list is explicit so a track dict can never make this fetch an
+            # arbitrary address.
+            host = (parsed.hostname or '')
+            allowed_host = any(host == h or host.endswith('.' + h)
+                               for h in _ARTWORK_HOSTS)
+            if parsed.scheme == 'https' and allowed_host:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5, connect=2)) as session:
                     async with session.get(source, allow_redirects=False) as response:
                         if response.status != 200 or not response.headers.get('Content-Type', '').startswith('image/'):

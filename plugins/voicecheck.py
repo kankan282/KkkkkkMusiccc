@@ -23,12 +23,15 @@ QUESTION = '❓'
 
 
 def _source_lines():
-    """Describe exactly which music sources this deployment will use."""
+    """Describe exactly where this deployment's audio comes from.
+
+    Two independent things have to be true for a song to play, and they fail
+    for different reasons, so they are reported separately:
+
+    * ``yt-dlp`` finds the song (flat YouTube search, metadata only)
+    * the downloader API turns the chosen video into an MP3
+    """
     lines = []
-    try:
-        from helpers.api import MODE
-    except Exception:
-        return [f'{QUESTION} Music sources: could not be determined']
 
     try:
         import yt_dlp
@@ -36,78 +39,65 @@ def _source_lines():
     except Exception:
         version = None
 
-    if MODE in ('jiosaavn',):
-        return [f'{READY} Music source: the catalogue only']
-
-    # Hosted APIs: nothing to install, and each fails differently, so they are
-    # all reported separately. A count of zero is the useful signal.
-    hosted = 0
-    if MODE in ('youtube', 'auto', 'piped'):
+    if version:
+        runtime = None
         try:
-            from helpers.api import piped
-            provider = piped()
-            if provider is not None:
-                hosted = len(provider.instances)
-                lines.append(f'{READY} YouTube route 1: Piped '
-                             f'({hosted} API instances)')
+            from helpers import nexray
+            # Report the JS runtime the search path would get; it lives in
+            # yt-dlp, so ask yt-dlp directly instead of importing a provider.
+            from yt_dlp.globals import supported_js_runtimes
+            for _, runtime_cls in supported_js_runtimes.value.items():
+                info = getattr(runtime_cls(path=None), 'info', None)
+                if info is not None and getattr(info, 'supported', False):
+                    runtime = f'{info.name} {info.version}'
+                    break
         except Exception:
             pass
-        if not hosted and MODE == 'piped':
-            lines.append(f'{BROKEN} Piped is configured but no instance could be '
-                         'prepared. Nothing can play.')
+        detail = f'yt-dlp {version}'
+        if runtime:
+            detail += f' · JS {runtime}'
+        lines.append(f'{READY} Song search: {detail}')
+        if not runtime:
+            lines.append('<i>No JavaScript runtime — some searches return '
+                         'nothing. Redeploy so the image installs Deno.</i>')
+    else:
+        lines.append(f'{BROKEN} Song search: yt-dlp is missing. Names will not '
+                     'resolve — paste a YouTube link instead.')
 
-    if MODE in ('youtube', 'auto', 'cobalt'):
-        try:
-            from helpers.api import cobalt
-            downloader = cobalt()
-            if downloader is not None:
-                lines.append(f'{READY} YouTube route 2: cobalt '
-                             f'({len(downloader.instances)} API instances)')
-        except Exception:
-            pass
+    # The downloader API. Its base URL is deliberately not printed: it is
+    # configuration, and a diagnostic card is not the place for it.
+    try:
+        from helpers.api import provider as music_provider, is_configured
+        client = music_provider()
+        if client is None:
+            lines.append(f'{BROKEN} Audio download: the music downloader failed '
+                         'to start. Check the startup logs.')
+        elif not is_configured():
+            lines.append(f'{BROKEN} Audio download: no downloader API is '
+                         'configured. Set DOWNLOADER_API_URL in the deployment '
+                         'variables, then redeploy.')
+        else:
+            last = getattr(client, '_last_error', '') or ''
+            if last:
+                lines.append(f'{QUESTION} Audio download: configured, last '
+                             f'error was — {last}')
+            else:
+                lines.append(f'{READY} Audio download: downloader API configured')
+    except Exception:
+        lines.append(f'{QUESTION} Audio download: could not be determined')
 
-    # yt-dlp: the local extractor, used as a fallback or on its own.
-    if MODE in ('youtube', 'auto', 'ytdlp'):
-        if version:
-            try:
-                from helpers.youtube import YouTubeProvider
-                runtime = YouTubeProvider.js_runtime()
-            except Exception:
-                runtime = None
-            detail = f'yt-dlp {version}'
-            if runtime:
-                detail += f' · JS {runtime}'
-            try:
-                from helpers.youtube import _ffmpeg_available
-                if not _ffmpeg_available():
-                    detail += ' · no ffmpeg (raw audio)'
-            except Exception:
-                pass
-            if getattr(Config, 'YT_COOKIES_FILE', ''):
-                detail += ' · cookies'
-            if getattr(Config, 'YT_PROXY', ''):
-                detail += ' · proxy'
-            label = 'backup (yt-dlp)' if hosted else 'YouTube (yt-dlp)'
-            lines.append(f'{READY if runtime else QUESTION} Music source: {label} · {detail}')
-            if not runtime and not hosted:
-                lines.append('<i>No JS runtime — some videos will fail. Redeploy so the '
-                             'image installs Deno.</i>')
-        elif not hosted:
-            lines.append(f'{BROKEN} Music source: YouTube is configured but neither Piped '
-                         'nor yt-dlp is available. Nothing can play.')
+    # ffmpeg/ffprobe are what verify a file really is playable audio before it
+    # reaches the voice chat.
+    import shutil
+    missing = [tool for tool in ('ffmpeg', 'ffprobe') if not shutil.which(tool)]
+    if missing:
+        lines.append(f'{QUESTION} Audio check: {" and ".join(missing)} not found '
+                     'on PATH — quality cannot be verified.')
+    else:
+        lines.append(f'{READY} Audio check: ffmpeg and ffprobe available')
 
-    if MODE in ('auto', 'saavnapi'):
-        try:
-            from helpers.api import saavnapi
-            hosted_catalogue = saavnapi()
-            if hosted_catalogue is not None:
-                lines.append(f'{READY} Fallback catalogue: saavn.dev '
-                             f'({hosted_catalogue.base_url})')
-        except Exception:
-            pass
-    if MODE == 'auto':
-        lines.append(f'{READY} Last resort: the local catalogue')
-    return lines or [f'{QUESTION} Music sources: none configured']
+    lines.append(f'{READY} Requested quality: {Config.MUSIC_QUALITY} kbps')
+    return lines
 
 
 def _account(label, user_id=None, username=None):

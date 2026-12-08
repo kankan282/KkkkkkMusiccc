@@ -90,27 +90,28 @@ class PlaybackPermissionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ResolveAudioLockTests(unittest.IsolatedAsyncioTestCase):
-    """helpers.api.resolve_audio prefers the picked track over any text search."""
+    """helpers.api.resolve_audio prefers the picked recording over any search."""
 
-    async def test_chosen_track_bypasses_text_search(self):
+    async def test_chosen_track_is_downloaded_by_id(self):
+        """A /search pick must never be re-resolved by its title text."""
         provider = types.SimpleNamespace(
-            resolve=AsyncMock(return_value={'id': 'wOTPo9Mc', 'title': 'Dilbar Dilbar',
+            resolve=AsyncMock(return_value={'id': 'wOTPo9Mc', 'title': 'Dilbar',
                                             'duration': 100, 'link': '', 'thumbnail': '',
-                                            'quality': 320, 'source': 'jiosaavn'}),
-            download=AsyncMock(return_value='f.m4a'),
+                                            'quality': 320, 'source': 'nexray'}),
+            download=AsyncMock(return_value='f.mp3'),
+            configured=lambda: True,
             close=AsyncMock())
-        provider.source_name = 'jiosaavn'
+        provider.source_name = 'nexray'
         real_api = Path(__file__).resolve().parents[1] / 'helpers/api.py'
-        # Load the real helpers.catalog first, then swap only the provider
-        # factory so the module under test sees the genuine MusicError class.
-        import helpers.catalog as real_catalog
+        # The module under test must see the genuine MusicError class.
+        from helpers.errors import MusicError as real_error
         fake = {
             'config': types.SimpleNamespace(Config=types.SimpleNamespace(
-                MUSIC_QUALITY=320, MAX_DOWNLOAD_MB=40, MAX_TRACK_MINUTES=30,
-                MUSIC_SOURCE='jiosaavn')),
-            'helpers.catalog': types.SimpleNamespace(
-                MusicClient=lambda **k: provider,
-                MusicError=real_catalog.MusicError),
+                MUSIC_QUALITY=320, MAX_DOWNLOAD_MB=40, MAX_TRACK_MINUTES=30)),
+            'helpers.nexray': types.SimpleNamespace(
+                NexrayProvider=lambda **k: provider,
+                video_id=lambda v: str(v) if len(str(v)) == 11 else None),
+            'helpers.errors': types.SimpleNamespace(MusicError=real_error),
             'helpers.media': types.SimpleNamespace(
                 probe_audio=AsyncMock(return_value={'duration': 100, 'bitrate': 320000,
                                                     'sample_rate': 48000, 'channels': 2})),
@@ -119,8 +120,38 @@ class ResolveAudioLockTests(unittest.IsolatedAsyncioTestCase):
             spec = importlib.util.spec_from_file_location('api_lock', real_api)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            # A pick is downloaded by id on the source it came from, never by
-            # the human text that produced it.
             await module.resolve_audio('some search text',
-                                      chosen={'id': 'wOTPo9Mc', 'source': 'jiosaavn'})
+                                      chosen={'id': 'wOTPo9Mc', 'source': 'nexray',
+                                              'title': 'Dilbar'})
         provider.resolve.assert_awaited_once_with('track:wOTPo9Mc')
+
+
+class PlayArgumentTests(unittest.IsolatedAsyncioTestCase):
+    """A pasted link must survive Telegram's tokenisation."""
+
+    async def asyncSetUp(self):
+        # Rebuild the same stubs the permission tests use.
+        builder = PlaybackPermissionTests('test_admin_can_start_a_song')
+        await builder.asyncSetUp()
+        self.module = builder.module
+
+    def test_plain_name_is_joined(self):
+        message = types.SimpleNamespace(
+            text='/play gulistaner morey', command=['play', 'gulistaner', 'morey'])
+        self.assertEqual(self.module._request_text(message), 'gulistaner morey')
+
+    def test_a_link_is_kept_whole(self):
+        message = types.SimpleNamespace(
+            text='/play https://youtu.be/-6TOotp4-_A?si=abc',
+            command=['play', 'https://youtu.be/-6TOotp4-_A?si=abc'])
+        self.assertEqual(self.module._request_text(message),
+                         'https://youtu.be/-6TOotp4-_A?si=abc')
+
+    def test_a_bot_mention_after_the_command_is_dropped(self):
+        message = types.SimpleNamespace(
+            text='/play@SanaMusicBot kesariya', command=['play', 'kesariya'])
+        self.assertEqual(self.module._request_text(message), 'kesariya')
+
+    def test_missing_text_falls_back_to_the_command_tokens(self):
+        message = types.SimpleNamespace(command=['play', 'kesariya'])
+        self.assertEqual(self.module._request_text(message), 'kesariya')

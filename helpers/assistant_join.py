@@ -3,7 +3,7 @@ import logging
 
 from pyrogram import errors
 from pyrogram.enums import ChatMemberStatus
-from helpers.catalog import MusicError
+from helpers.errors import MusicError
 
 log = logging.getLogger(__name__)
 

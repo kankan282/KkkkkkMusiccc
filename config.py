@@ -91,28 +91,19 @@ class Config:
     if MUSIC_QUALITY not in (96, 160, 320):
         MUSIC_QUALITY = 320
 
-    # Where audio comes from.
-    #   youtube  - every YouTube route: Piped, cobalt, then local yt-dlp
-    #   piped    - Piped only        cobalt - cobalt only
-    #   ytdlp    - local yt-dlp only jiosaavn - local catalogue only
-    #   saavnapi - hosted JioSaavn (saavn.dev) only
-    #   auto     - every route above, YouTube first  <- most resilient
-    MUSIC_SOURCE = (_clean(os.getenv("MUSIC_SOURCE")) or "youtube").strip().lower()
-    if MUSIC_SOURCE not in ("youtube", "piped", "cobalt", "ytdlp",
-                            "jiosaavn", "saavnapi", "auto"):
-        MUSIC_SOURCE = "youtube"
-
-    def _hosts(name):
-        raw = _clean(os.getenv(name, ""))
-        return [i.strip().rstrip("/") for i in raw.split(",") if i.strip()]
-
-    # Optional comma-separated instances, overriding the built-in lists.
-    PIPED_INSTANCES = _hosts("PIPED_INSTANCES")
-    COBALT_INSTANCES = _hosts("COBALT_INSTANCES")
-    # Some cobalt instances require an API key: Authorization: Api-Key <key>
-    COBALT_API_KEY = _clean(os.getenv("COBALT_API_KEY", ""))
-    # The hosted JioSaavn API; override to point at your own deployment.
-    SAAVN_API_URL = _clean(os.getenv("SAAVN_API_URL", "")) or "https://saavn.dev"
+    # Where audio comes from: one YouTube MP3 downloader API.
+    #
+    # Finding the song uses yt-dlp's flat YouTube search (metadata only), and
+    # the API turns the chosen video id into a downloadable MP3. A host that
+    # YouTube refuses to serve can still play, because the API does the part
+    # YouTube blocks.
+    #
+    # The base URL is configuration, never committed: the deployed bot reads
+    # it from this variable, so the address can be swapped or rotated without
+    # touching code, and it never appears in chat output or logs.
+    DOWNLOADER_API_URL = _clean(os.getenv("DOWNLOADER_API_URL", "")).rstrip("/")
+    # Optional: if the API needs a key, it is sent as Authorization: Bearer.
+    DOWNLOADER_API_KEY = _clean(os.getenv("DOWNLOADER_API_KEY", ""))
 
     # Optional: a path to a cookies.txt file exported from a browser. YouTube
     # is stricter with datacenter IPs than with home connections, and a

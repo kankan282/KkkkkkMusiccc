@@ -27,7 +27,7 @@ CONNECT_TIMEOUT = 45
 
 def describe_join_error(exc):
     """Map a raw join failure to a fix the user can act on."""
-    from helpers.catalog import MusicError
+    from helpers.errors import MusicError
 
     if isinstance(exc, NoActiveGroupCall):
         return MusicError(
@@ -85,7 +85,7 @@ async def _ensure_unmuted(voice, chat_id, assistant_id):
 
 async def join_voice_chat(voice, chat_id, stream, assistant_id=None):
     """Join (or re-stream into) the call. Returns a status string; raises MusicError."""
-    from helpers.catalog import MusicError
+    from helpers.errors import MusicError
 
     task = asyncio.create_task(voice.vcbot.play(chat_id, stream, config=voice.call_config))
     done, _ = await asyncio.wait({task}, timeout=CONNECT_TIMEOUT)

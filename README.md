@@ -9,7 +9,7 @@ Python 3.11 · Pyrofork · PyTgCalls 3.x · FFmpeg · MongoDB · Railway-ready D
 
 ---
 
-**SANA X MUSIC** plays 48 kHz stereo audio in Telegram group voice chats with smart song search, queue management, inline player controls and custom generated Now Playing cards. Music is resolved directly inside the bot via JioSaavn — **no YouTube cookies, no third-party music API key and no separate API service.**
+**SANA X MUSIC** plays 48 kHz stereo audio in Telegram group voice chats with smart song search, queue management, inline player controls and custom generated Now Playing cards. A song is found by name (or pasted YouTube link) and the audio is fetched as MP3 through a downloader API, so playback works even where YouTube refuses the host directly.
 
 ## ✨ Highlights
 - 🎧 Styled **𝐒𝐀𝐍𝐀 ✘ 𝐌𝐔𝐒𝐈𝐂** branding across panels, console and generated thumbnails

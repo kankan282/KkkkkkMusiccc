@@ -4,10 +4,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && pip wheel --no-cache-dir --wheel-dir /wheels -r requirements.txt
 
-# yt-dlp needs a JavaScript runtime to solve YouTube's player signatures.
-# Without one it silently drops formats and, on many videos, everything.
-# Deno is a single static binary, so it is copied straight from its image
-# instead of adding a whole Node toolchain to the final layer.
+# yt-dlp runs the *search* here (metadata only), and it needs a JavaScript
+# runtime to solve YouTube's player signatures. Without one some searches
+# silently come back empty. Deno is a single static binary, so it is copied
+# straight from its image instead of adding a Node toolchain.
 FROM denoland/deno:bin-2.4.5 AS deno
 
 FROM python:3.11-slim-bookworm
@@ -31,5 +31,5 @@ RUN mkdir -p /data downloads cache sana_cache && \
     deno --version && \
     python -m compileall -q main.py config.py core database helpers plugins && \
     python -c "import config; print('missing config keys:', config.Config.missing_required())" && \
-    python -c "from helpers.youtube import YouTubeProvider as Y; print('js runtime:', Y.js_runtime())"
+    python -c "import yt_dlp; print('yt-dlp:', yt_dlp.version.__version__)"
 CMD ["python", "main.py"]

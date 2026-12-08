@@ -10,18 +10,17 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from core.clients import bot
 from helpers.api import search_songs
 from helpers.player import PLAY_ADMIN_ONLY, is_dj
-from helpers.catalog import MusicError
+from helpers.errors import MusicError
 from plugins.play import play_request
 
 choices = {}
 
 
 async def find_songs(query, limit=5):
-    """Search whichever sources this deployment is configured to use.
+    """Search YouTube for candidate videos.
 
-    In YouTube-only mode this is one YouTube request. In ``auto`` mode the
-    catalogue tops up only when YouTube comes up short. Picks remember their
-    source and are downloaded from exactly there later.
+    One source, one request. A pick remembers its video id and that exact
+    recording is what plays later.
     """
     return await search_songs(query, limit)
 
@@ -49,17 +48,11 @@ async def search(client, message):
     lines = []
     buttons = []
     for index, track in enumerate(tracks):
-        # Only label the exception: when everything is YouTube a badge on
-        # every row is noise, so mark the catalogue rows instead.
-        # Only label when the list is mixed: Piped and yt-dlp are both
-        # YouTube, so badge by family and leave a single-family list clean.
-        families = {'catalogue' if t.get('source') == 'jiosaavn' else 'YouTube'
-                    for t in tracks}
-        badge = ''
-        if len(families) > 1:
-            family = 'catalogue' if track.get('source') == 'jiosaavn' else 'YouTube'
-            badge = f' · <i>{family}</i>'
-        lines.append(f"<b>{index+1:02d} · {escape(track['title'][:100])}</b>{badge}\n{escape(track['artist'][:80])} · {track['duration']//60}:{track['duration']%60:02d}")
+        # Every row is YouTube now, so a per-row source badge would be noise.
+        minutes, seconds = divmod(int(track.get('duration') or 0), 60)
+        length = f'{minutes}:{seconds:02d}' if track.get('duration') else '--:--'
+        lines.append(f"<b>{index+1:02d} · {escape(track['title'][:100])}</b>\n"
+                     f"{escape(track['artist'][:80])} · {length}")
         buttons.append([InlineKeyboardButton(f"{index+1}. {track['title'][:50]}", callback_data=f'music_pick:{token}:{index}')])
     await message.reply_text(card('Owner’s record collection' if is_owner(message.from_user) else 'Find your next favourite', '\n\n'.join(lines), '<i>Your selection stays open for five minutes.</i>'), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(buttons))
 

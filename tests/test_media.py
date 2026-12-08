@@ -4,7 +4,7 @@ import unittest
 import wave
 from pathlib import Path
 from helpers.media import validate_audio
-from helpers.catalog import MusicError
+from helpers.errors import MusicError
 
 
 @unittest.skipUnless(shutil.which('ffprobe'), 'ffprobe is installed in the Docker image, not on this test runner')

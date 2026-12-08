@@ -75,7 +75,7 @@ class ArtworkTests(unittest.IsolatedAsyncioTestCase):
             async def __aenter__(self): return self
             async def __aexit__(self, *args): pass
             def get(self, url, **kwargs): return response
-        self.track['thumbnail'] = 'https://c.saavncdn.com/test.jpg'
+        self.track['thumbnail'] = 'https://i.ytimg.com/vi/abc/hqdefault.jpg'
         with patch.object(artwork.aiohttp, 'ClientSession', return_value=Session()):
             result = await artwork.artwork_for(self.track)
         with Image.open(result) as image:
