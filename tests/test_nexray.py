@@ -1,4 +1,5 @@
 """The downloader API provider, driven by the documented response envelope."""
+import asyncio
 import importlib.util
 import sys
 import types
@@ -87,9 +88,11 @@ class Session:
         return False
 
 
-def provider(module, session, base='https://api.test', quality=320):
+def provider(module, session, base='https://api.test', quality=320,
+             search_timeout=20, link_timeout=30):
     p = module.NexrayProvider(directory='/tmp', quality=quality, max_mb=40,
-                              base_url=base)
+                              base_url=base, search_timeout=search_timeout,
+                              link_timeout=link_timeout)
     p.session = session
     return p
 
@@ -351,3 +354,128 @@ class NoLeakTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.MusicError) as caught:
             await p.resolve('track:-6TOotp4-_A')
         self.assertNotIn('super-secret-key', str(caught.exception))
+
+
+SEARCH_ENVELOPE = {
+    'status': True,
+    'result': [
+        {'id': '-6TOotp4-_A', 'title': 'Gulistaner Morey (Official Video)',
+         'channel': 'Soundtek', 'duration': '3:46', 'views': 1_200_000,
+         'thumbnail': 'https://i.ytimg.com/vi/-6TOotp4-_A/hq.jpg'},
+        {'id': 'dQw4w9WgXcQ', 'title': 'Another Song', 'channel': 'Label',
+         'duration': '3:33'},
+    ],
+}
+
+
+class ApiSearchTests(unittest.IsolatedAsyncioTestCase):
+    """Search must go through the API first, not through yt-dlp.
+
+    yt-dlp searches YouTube from this host, which is the block the API exists
+    to avoid. Asking it first is what left /play stuck on "searching".
+    """
+
+    async def asyncSetUp(self):
+        self.module, self.MusicError = load()
+
+    async def test_api_results_are_used(self):
+        session = Session({'https://api.test/search/youtube': Response(200, SEARCH_ENVELOPE)})
+        tracks = await provider(self.module, session).search('gulistaner')
+        self.assertEqual(len(tracks), 2)
+        self.assertEqual(tracks[0]['id'], '-6TOotp4-_A')
+        self.assertEqual(tracks[0]['title'], 'Gulistaner Morey')
+        self.assertEqual(tracks[0]['artist'], 'Soundtek')
+        self.assertEqual(tracks[0]['duration'], 226)  # "3:46" -> seconds
+
+    async def test_the_search_endpoint_is_the_documented_one(self):
+        session = Session({'https://api.test/search/youtube': Response(200, SEARCH_ENVELOPE)})
+        await provider(self.module, session).search('gulistaner morey')
+        call = session.calls[0]
+        self.assertTrue(call.startswith('https://api.test/search/youtube?q='))
+        self.assertIn('gulistaner%20morey', call)
+
+    async def test_a_missing_thumbnail_falls_back_to_youtube(self):
+        session = Session({'https://api.test/search/youtube': Response(200, SEARCH_ENVELOPE)})
+        tracks = await provider(self.module, session).search('x')
+        self.assertEqual(tracks[1]['thumbnail'],
+                         'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg')
+
+    async def test_yt_dlp_is_not_touched_when_the_api_answers(self):
+        session = Session({'https://api.test/search/youtube': Response(200, SEARCH_ENVELOPE)})
+        p = provider(self.module, session)
+        touched = []
+
+        def spy(*a, **k):
+            touched.append(True)
+            return []
+        p._search_blocking = spy
+        tracks = await p.search('gulistaner')
+        self.assertTrue(tracks)
+        self.assertEqual(touched, [], 'yt-dlp ran even though the API answered')
+
+    async def test_yt_dlp_answers_when_the_api_fails(self):
+        session = Session({'https://api.test/search/youtube': Response(503)})
+        p = provider(self.module, session)
+        p._search_blocking = lambda q, n: [{
+            'id': 'dQw4w9WgXcQ', 'title': 'Local', 'artist': 'A',
+            'duration': 100, 'link': 'l', 'thumbnail': 't',
+            'quality': 320, 'source': 'nexray'}]
+        tracks = await p.search('x')
+        self.assertEqual(tracks[0]['title'], 'Local')
+
+    async def test_both_failing_raises_an_actionable_error(self):
+        session = Session({'https://api.test/search/youtube': Response(503)})
+        p = provider(self.module, session)
+
+        def fail(*a, **k):
+            raise self.MusicError('local failed')
+        p._search_blocking = fail
+        with self.assertRaises(self.MusicError):
+            await p.search('x')
+
+    async def test_flat_and_nested_payloads_both_parse(self):
+        for payload in (
+            {'status': True, 'data': SEARCH_ENVELOPE['result']},
+            {'status': True, 'result': {'results': SEARCH_ENVELOPE['result']}},
+        ):
+            session = Session({'https://api.test/search/youtube': Response(200, payload)})
+            tracks = await provider(self.module, session).search('x')
+            self.assertEqual(len(tracks), 2, payload)
+
+    async def test_unconfigured_api_cannot_search(self):
+        session = Session()
+        p = provider(self.module, session, base='')
+        # Keep the fallback offline too, or the test hits real YouTube.
+        p._search_blocking = lambda q, n: []
+        with self.assertRaises(self.MusicError) as caught:
+            await p.search('x')
+        self.assertIn('not configured', str(caught.exception).lower())
+
+
+class TimeoutTests(unittest.IsolatedAsyncioTestCase):
+    """Nothing may hang: every network step is bounded."""
+
+    async def asyncSetUp(self):
+        self.module, self.MusicError = load()
+
+    async def test_a_hanging_api_search_is_abandoned(self):
+        async def never(*a, **k):
+            await asyncio.sleep(3600)
+        session = Session({'https://api.test/search/youtube': Response(200, SEARCH_ENVELOPE)})
+        # A short search_timeout keeps the assertion fast; the point is that
+        # the bound exists, not that it is 20 seconds.
+        p = provider(self.module, session, search_timeout=0.2)
+        p._search_api = never
+        p._search_blocking = lambda q, n: []      # also empty, so it fails
+        with self.assertRaises(self.MusicError):
+            await p.search('x')
+
+    async def test_a_hanging_link_lookup_is_abandoned(self):
+        async def slow(*a, **k):
+            await asyncio.sleep(3600)
+        session = Session()
+        p = provider(self.module, session, link_timeout=0.2)
+        p._link_once = slow
+        with self.assertRaises(self.MusicError) as caught:
+            await p.resolve('track:-6TOotp4-_A')
+        self.assertIn('did not answer', str(caught.exception).lower())
