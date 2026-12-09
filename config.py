@@ -98,11 +98,18 @@ class Config:
     # YouTube refuses to serve can still play, because the API does the part
     # YouTube blocks.
     #
-    # The default below is what the deployed bot uses. Override it with the
-    # DOWNLOADER_API_URL variable to point at another instance (or an empty
-    # string plus DOWNLOADER_API_KEY for a private one).
-    DOWNLOADER_API_URL = (_clean(os.getenv("DOWNLOADER_API_URL", "")) or
-                          "https://api.nexray.eu.cc").rstrip("/")
+    # There is no single address any more. One host is one point of failure,
+    # and a host that Railway cannot route to looks identical to a host that
+    # is down. helpers/downloaders.py ships a list of known APIs, each with
+    # an adapter for its response shape; the bot tries them in order and
+    # skips one that stops answering.
+    #
+    # DOWNLOADER_API_URL, when set, is tried first: that is how a private
+    # instance (or a replacement host) wins over the public list.
+    DOWNLOADER_API_URL = _clean(os.getenv("DOWNLOADER_API_URL", "")).rstrip("/")
+    # A full override list, comma-separated. Either name=url to reuse a known
+    # adapter ("yupra=https://my.mirror"), or a bare URL.
+    DOWNLOADER_API_URLS = _clean(os.getenv("DOWNLOADER_API_URLS", ""))
     # Optional: if the API needs a key, it is sent as Authorization: Bearer.
     DOWNLOADER_API_KEY = _clean(os.getenv("DOWNLOADER_API_KEY", ""))
 

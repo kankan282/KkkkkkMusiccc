@@ -68,7 +68,7 @@ class Session:
         self.calls = []
         self.closed = False
 
-    def get(self, url, allow_redirects=True, timeout=None):
+    def get(self, url, allow_redirects=True, timeout=None, headers=None):
         self.calls.append(url)
         for prefix, factory in self.json_routes.items():
             if url.startswith(prefix):
@@ -90,9 +90,20 @@ class Session:
 
 def provider(module, session, base='https://api.test', quality=320,
              search_timeout=20, link_timeout=30):
+    """A provider wired to the test session.
+
+    ``endpoints`` is passed explicitly because the real provider appends the
+    built-in public list, and a test must never reach it: the fake session
+    would answer 404 and the failover would paper over a broken test.
+    """
+    from helpers.downloaders import Endpoint, _read_envelope
+    endpoints = [] if base is None else [
+        Endpoint('test', base, '/downloader/ytmp3?url={url}', _read_envelope,
+                 '/search/youtube?q={q}')]
     p = module.NexrayProvider(directory='/tmp', quality=quality, max_mb=40,
-                              base_url=base, search_timeout=search_timeout,
-                              link_timeout=link_timeout)
+                              base_url='', search_timeout=search_timeout,
+                              link_timeout=link_timeout, endpoints=endpoints,
+                              allow_direct=False)
     p.session = session
     return p
 
@@ -260,7 +271,7 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
         calls = {'n': 0}
 
         class Flaky(Session):
-            def get(inner, url, allow_redirects=True, timeout=None):
+            def get(inner, url, allow_redirects=True, timeout=None, headers=None):
                 inner.calls.append(url)
                 if 'cdn.example' in url:
                     calls['n'] += 1
@@ -479,3 +490,209 @@ class TimeoutTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.MusicError) as caught:
             await p.resolve('track:-6TOotp4-_A')
         self.assertIn('did not answer', str(caught.exception).lower())
+
+
+class FailoverTests(unittest.IsolatedAsyncioTestCase):
+    """One unreachable host must not stop playback.
+
+    The production failure was exactly this: the configured host was not
+    routable from the deployment, every request failed, and /play ended at
+    "Could not reach the music downloader" instead of a song.
+    """
+
+    async def asyncSetUp(self):
+        self.module, self.MusicError = load()
+
+    def _two_hosts(self, first, second):
+        from helpers.downloaders import Endpoint, _read_envelope
+        endpoints = [
+            Endpoint('dead', 'https://dead.test', '/downloader/ytmp3?url={url}',
+                     _read_envelope),
+            Endpoint('live', 'https://live.test', '/downloader/ytmp3?url={url}',
+                     _read_envelope),
+        ]
+        p = self.module.NexrayProvider(directory='/tmp', base_url='',
+                                       endpoints=endpoints, link_timeout=1,
+                                       allow_direct=False)
+        p.session = Session({
+            'https://dead.test': first,
+            'https://live.test': second,
+        })
+        return p
+
+    async def test_the_next_host_answers_when_the_first_is_unreachable(self):
+        import aiohttp
+
+        def unreachable():
+            raise aiohttp.ClientConnectorError(None, OSError('no route'))
+
+        p = self._two_hosts(unreachable, Response(200, ENVELOPE))
+        track = await p.resolve('track:-6TOotp4-_A')
+        self.assertEqual(track['stream_url'], API_LINK)
+
+    async def test_the_next_host_answers_when_the_first_returns_502(self):
+        p = self._two_hosts(Response(502), Response(200, ENVELOPE))
+        track = await p.resolve('track:-6TOotp4-_A')
+        self.assertEqual(track['stream_url'], API_LINK)
+        self.assertEqual(track['quality'], 320)
+
+    async def test_a_dead_host_is_skipped_on_the_next_request(self):
+        import aiohttp
+
+        def unreachable():
+            raise aiohttp.ClientConnectorError(None, OSError('no route'))
+
+        p = self._two_hosts(unreachable, Response(200, ENVELOPE))
+        await p.resolve('track:-6TOotp4-_A')
+        p.session.calls.clear()
+        await p.resolve('track:dQw4w9WgXcQ')
+        self.assertEqual(len(p.session.calls), 1, p.session.calls)
+        self.assertTrue(p.session.calls[0].startswith('https://live.test/'))
+
+    async def test_every_host_dead_says_so_once(self):
+        import aiohttp
+
+        def unreachable():
+            raise aiohttp.ClientConnectorError(None, OSError('no route'))
+
+        p = self._two_hosts(unreachable, unreachable)
+        with self.assertRaises(self.MusicError) as caught:
+            await p.resolve('track:-6TOotp4-_A')
+        message = str(caught.exception).lower()
+        self.assertIn('could not reach', message)
+        # The operator-facing message must not become a hostname list.
+        self.assertNotIn('dead.test', message)
+        self.assertNotIn('live.test', message)
+
+    async def test_healthcheck_names_the_host_that_answered(self):
+        p = self._two_hosts(Response(502), Response(200, ENVELOPE))
+        self.assertEqual(await p.healthcheck(), 'live')
+
+    async def test_an_unknown_adapter_override_is_ignored(self):
+        from helpers.downloaders import parse_endpoints
+        parsed = parse_endpoints('nonsense=https://x.test,https://y.test')
+        self.assertEqual([e.base for e in parsed], ['https://y.test'])
+
+    async def test_a_known_adapter_override_keeps_its_reader(self):
+        from helpers.downloaders import parse_endpoints
+        parsed = parse_endpoints('yupra=https://mirror.test')
+        self.assertEqual(parsed[0].read.__name__, '_read_success_data')
+        self.assertEqual(parsed[0].url_for('V'),
+                         'https://mirror.test/api/downloader/ytmp3?url=V')
+
+    async def test_the_built_in_list_has_several_hosts(self):
+        from helpers.downloaders import ENDPOINTS
+        self.assertGreaterEqual(len(ENDPOINTS), 5)
+        self.assertEqual(len({e.base for e in ENDPOINTS}), len(ENDPOINTS))
+
+
+class DirectFallbackTests(unittest.IsolatedAsyncioTestCase):
+    """When every API is down, the song still plays.
+
+    The host list is an optimisation, not the only route to audio. This is
+    the last resort and it is opt-in in tests, because a test must never
+    reach YouTube itself.
+    """
+
+    async def asyncSetUp(self):
+        self.module, self.MusicError = load()
+
+    def _provider(self, allow_direct=True):
+        from helpers.downloaders import Endpoint, _read_envelope
+        endpoints = [Endpoint('dead', 'https://dead.test',
+                              '/downloader/ytmp3?url={url}', _read_envelope)]
+        p = self.module.NexrayProvider(directory='/tmp', base_url='',
+                                       endpoints=endpoints, link_timeout=0.5,
+                                       allow_direct=allow_direct)
+        p.session = Session({'https://dead.test': Response(502)})
+        return p
+
+    async def test_direct_audio_is_used_when_every_api_is_down(self):
+        p = self._provider()
+
+        async def fake_direct(identifier):
+            self.assertEqual(identifier, '-6TOotp4-_A')
+            return ('https://rr1.googlevideo.com/audio?x=1', 'Gulistaner Morey',
+                    '128kbps')
+
+        p._direct_audio = fake_direct
+        track = await p.resolve('track:-6TOotp4-_A')
+        self.assertEqual(track['stream_url'], 'https://rr1.googlevideo.com/audio?x=1')
+        self.assertEqual(track['title'], 'Gulistaner Morey')
+
+    async def test_a_disabled_fallback_keeps_the_clear_error(self):
+        p = self._provider(allow_direct=False)
+        with self.assertRaises(self.MusicError) as caught:
+            await p.resolve('track:-6TOotp4-_A')
+        self.assertIn('offline', str(caught.exception).lower())
+
+    async def test_the_fallback_is_not_asked_when_an_api_answers(self):
+        from helpers.downloaders import Endpoint, _read_envelope
+        endpoints = [Endpoint('live', 'https://api.test',
+                              '/downloader/ytmp3?url={url}', _read_envelope)]
+        p = self.module.NexrayProvider(directory='/tmp', base_url='',
+                                       endpoints=endpoints, allow_direct=True)
+        p.session = Session({'https://api.test': Response(200, ENVELOPE)})
+        touched = []
+
+        async def fake_direct(identifier):
+            touched.append(identifier)
+            return None
+
+        p._direct_audio = fake_direct
+        await p.resolve('track:-6TOotp4-_A')
+        self.assertEqual(touched, [], 'direct fallback ran despite a working API')
+
+
+class DirectDownloadTests(unittest.IsolatedAsyncioTestCase):
+    """The file itself, when no API can supply it."""
+
+    async def asyncSetUp(self):
+        self.module, self.MusicError = load()
+
+    async def test_a_failed_api_download_falls_back_to_a_local_file(self):
+        import tempfile
+        from pathlib import Path
+
+        from helpers.downloaders import Endpoint, _read_envelope
+        with tempfile.TemporaryDirectory() as folder:
+            p = self.module.NexrayProvider(
+                directory=folder, quality=320, base_url='',
+                endpoints=[Endpoint('dead', 'https://dead.test',
+                                    '/downloader/ytmp3?url={url}', _read_envelope)],
+                allow_direct=True)
+            p.session = Session({'https://dead.test': Response(502)})
+
+            async def fake_direct(identifier, target):
+                Path(target).write_bytes(b'\0' * 4096)
+                return str(target)
+
+            p._download_direct = fake_direct
+            track = {'id': '-6TOotp4-_A', 'title': 'Gulistaner Morey',
+                     'quality': 320, 'source': 'nexray'}
+            path = await p.download(track)
+            self.assertTrue(Path(path).exists())
+            self.assertEqual(Path(path).name, 'nexray_-6TOotp4-_A.mp3')
+
+    async def test_no_fallback_keeps_the_api_error(self):
+        import tempfile
+
+        from helpers.downloaders import Endpoint, _read_envelope
+        with tempfile.TemporaryDirectory() as folder:
+            p = self.module.NexrayProvider(
+                directory=folder, base_url='',
+                endpoints=[Endpoint('dead', 'https://dead.test',
+                                    '/downloader/ytmp3?url={url}', _read_envelope)],
+                allow_direct=False)
+            p.session = Session({'https://dead.test': Response(502)})
+            track = {'id': '-6TOotp4-_A', 'title': 'x', 'quality': 320}
+            with self.assertRaises(self.MusicError) as caught:
+                await p.download(track)
+            self.assertIn('offline', str(caught.exception).lower())
+
+    def test_media_headers_are_only_added_for_youtube_hosts(self):
+        headers = self.module.NexrayProvider._media_headers
+        self.assertEqual(headers('https://cdn.example/song.mp3'), {})
+        direct = headers('https://rr1---sn-abc.googlevideo.com/videoplayback?x=1')
+        self.assertIn('User-Agent', direct)
+        self.assertEqual(direct['Range'], 'bytes=0-')

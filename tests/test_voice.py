@@ -1,5 +1,7 @@
 """The assistant must be able to *start* and *join* a call, and say why when it can't."""
 import asyncio
+import sys
+import types
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
@@ -266,3 +268,71 @@ class VoicecheckNamingTests(unittest.TestCase):
                                        user_id=8152345678, username='sana_assistant')
         self.assertIn('@sana_assistant', line)
         self.assertIn('member', line)
+
+
+class VoicecheckSourceLineTests(unittest.TestCase):
+    """The download line must never say "configured" and mean "broken".
+
+    The reported card said "Audio download: configured, last error was —
+    Could not reach the music downloader", which reads like a warning and is
+    a failure. The line now names the endpoint that answered.
+    """
+
+    def setUp(self):
+        import importlib.util
+        from pathlib import Path
+
+        stub = {
+            'config': types.SimpleNamespace(Config=types.SimpleNamespace(
+                OWNER_ID=1, MUSIC_QUALITY=320, MAX_DOWNLOAD_MB=40,
+                MAX_TRACK_MINUTES=30)),
+            'core.clients': types.SimpleNamespace(
+                bot=types.SimpleNamespace(on_message=lambda *a, **k: (lambda f: f)),
+                assistant=types.SimpleNamespace(id=8152345678, username='sana_assistant'),
+                voice=types.SimpleNamespace()),
+            'helpers.style': types.SimpleNamespace(card=lambda t, b, n='': f'{t}\n{b}\n{n}'),
+            'helpers.voice_chat': types.SimpleNamespace(
+                NOT_A_MEMBER='not_a_member', UNKNOWN='unknown',
+                assistant_membership=AsyncMock(), bot_can_start_call=AsyncMock()),
+        }
+        spec = importlib.util.spec_from_file_location(
+            'voicecheck_sources', Path('plugins/voicecheck.py'))
+        self.module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, stub):
+            spec.loader.exec_module(self.module)
+
+    def _lines(self, client, configured=True):
+        fake_api = types.SimpleNamespace(provider=lambda: client,
+                                         is_configured=lambda: configured)
+        with patch.dict(sys.modules, {'helpers.api': fake_api}):
+            return self.module._source_lines()
+
+    def test_the_answering_endpoint_is_named(self):
+        client = types.SimpleNamespace(
+            endpoints=[object(), object(), object()], _active='yupra',
+            _last_error='Could not reach the music downloader.')
+        text = '\n'.join(self._lines(client))
+        self.assertIn('yupra', text)
+        self.assertIn('3 endpoints', text)
+        # The stale error must not survive a working endpoint.
+        self.assertNotIn('Could not reach', text)
+
+    def test_a_missing_client_is_a_failure_not_a_warning(self):
+        text = '\n'.join(self._lines(None))
+        self.assertIn('❌', text)
+        self.assertNotIn('configured', text.lower())
+
+    def test_unsupported_deployment_says_so(self):
+        client = types.SimpleNamespace(endpoints=[], _active=None, _last_error='')
+        text = '\n'.join(self._lines(client, configured=False))
+        self.assertIn('❌', text)
+        self.assertIn('DOWNLOADER_API_URLS', text)
+
+    def test_no_host_or_key_leaks_into_the_card(self):
+        client = types.SimpleNamespace(
+            endpoints=[object(), object()], _active='live',
+            _last_error='', base_url='https://secret.example/private',
+            api_key='super-secret-key')
+        text = '\n'.join(self._lines(client))
+        self.assertNotIn('secret.example', text)
+        self.assertNotIn('super-secret-key', text)
