@@ -98,10 +98,11 @@ class Config:
     # YouTube refuses to serve can still play, because the API does the part
     # YouTube blocks.
     #
-    # The base URL is configuration, never committed: the deployed bot reads
-    # it from this variable, so the address can be swapped or rotated without
-    # touching code, and it never appears in chat output or logs.
-    DOWNLOADER_API_URL = _clean(os.getenv("DOWNLOADER_API_URL", "")).rstrip("/")
+    # The default below is what the deployed bot uses. Override it with the
+    # DOWNLOADER_API_URL variable to point at another instance (or an empty
+    # string plus DOWNLOADER_API_KEY for a private one).
+    DOWNLOADER_API_URL = (_clean(os.getenv("DOWNLOADER_API_URL", "")) or
+                          "https://api.nexray.eu.cc").rstrip("/")
     # Optional: if the API needs a key, it is sent as Authorization: Bearer.
     DOWNLOADER_API_KEY = _clean(os.getenv("DOWNLOADER_API_KEY", ""))
 

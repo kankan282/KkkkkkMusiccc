@@ -162,14 +162,17 @@ def _request_text(message):
 
 
 def _assistant_label():
-    """Name the assistant account so the user knows whom to add."""
+    """Describe the playback account without exposing it in chat.
+
+    Naming the account in a group told every member which login to pester, and
+    the owner asked for it to be removed. Operators who need the identity have
+    it in the startup logs and in /voicecheck's private output.
+    """
     username = getattr(assistant, 'username', None)
     user_id = getattr(assistant, 'id', None)
-    if username:
-        return f'@{username}' + (f' (ID {user_id})' if user_id else '')
-    if user_id:
-        return f'ID {user_id} — open its profile to get the @username'
-    return 'identity unknown; check the startup logs for "Assistant connected"'
+    if username or user_id:
+        return 'the player account configured for this deployment'
+    return 'the player account, which is not loaded yet — check the startup logs'
 
 
 async def start_playback(chat, stream):
@@ -194,8 +197,8 @@ async def start_playback(chat, stream):
     try:
         await ensure_assistant_joined(bot, assistant, chat)
     except MusicError as exc:
-        who = _assistant_label()
-        return f'{exc}\n\nAssistant account: {who}'
+        log.info('Voice: playback account could not join (%s)', exc)
+        return str(exc)
 
     already_joined = await voice.in_call(chat_id)
     if not already_joined:

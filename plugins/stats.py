@@ -7,7 +7,8 @@ from database.users import get_user_ids
 from database.chats import get_chat_ids
 from helpers.queue import active_audio_chats, active_video_chats
 from helpers.utils import uptime
-from helpers.style import card, edit_panel
+from helpers.style import card
+from helpers.notifications import send_with_art, edit_with_art
 from helpers.access import private_owner
 
 async def stats_screen():
@@ -29,7 +30,8 @@ async def stats_screen():
 @bot.on_message(filters.command('stats') & filters.user(Config.OWNER_ID) & filters.private)
 async def stats_command(client, message):
     text, keyboard = await stats_screen()
-    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+    await send_with_art(client, message.chat.id, text, keyboard,
+                        image='assets/sana-owner.png')
 
 @bot.on_callback_query(filters.regex('^sana_stats$'))
 async def stats_refresh(client, query):
@@ -37,4 +39,5 @@ async def stats_refresh(client, query):
         return await query.answer('This page is unavailable.', show_alert=True)
     await query.answer()
     text, keyboard = await stats_screen()
-    await edit_panel(query.message, text, keyboard)
+    await edit_with_art(client, query.message, text, keyboard,
+                        image='assets/sana-owner.png')
