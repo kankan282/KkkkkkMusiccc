@@ -101,14 +101,17 @@ def _source_lines():
 
 
 def _account(label, user_id=None, username=None):
-    """Name the account so the user knows exactly whom to add."""
+    """Name the account so the user knows exactly whom to add.
+
+    A caller that passes neither identifier gets just the label: the playback
+    account is deliberately not named in group output, and printing
+    "identity not loaded" for it would be a lie.
+    """
     bits = [f'<b>{label}</b>']
     if username:
         bits.append(f'@{username}')
     if user_id:
         bits.append(f'<code>{user_id}</code>')
-    if not username and not user_id:
-        bits.append('<i>(identity not loaded yet — restart the bot)</i>')
     return ' · '.join(bits)
 
 
@@ -127,7 +130,9 @@ def _admin_line(label, member, required, user_id=None, username=None):
         elif user_id:
             hint = f'Add account <code>{user_id}</code> to the group'
         else:
-            hint = 'Restart the bot so it can report which account to add'
+            hint = ('The account configured for playback has not joined this '
+                    'group yet — make the bot admin with “Invite Users” so it '
+                    'can add it automatically.')
         return f'{BROKEN} {who} · not in this group.\n   ↳ {hint}'
     status = getattr(member, 'status', None)
     if status == ChatMemberStatus.BANNED:
@@ -175,8 +180,13 @@ async def voicecheck(client, message):
                              username=getattr(client, 'username', None)))
 
     assistant_member = await assistant_membership(client, assistant, chat_id)
-    lines.append(_admin_line('Assistant', assistant_member, 'invite',
-                             user_id=assistant.id, username=assistant.username))
+    # The playback account is named only when it is missing, because that is
+    # the one case where the owner has to act. Its @username and ID stay out
+    # of group output on purpose: they identify a login, not a feature.
+    if assistant.id is None:
+        lines.append(f'{BROKEN} Playback account: not loaded')
+    else:
+        lines.append(_admin_line('Playback account', assistant_member, 'invite'))
     if assistant.id is None:
         lines.append('<i>Warning: assistant identity is empty — the STRING_SESSION '
                      'may be invalid. Check the startup logs.</i>')
@@ -222,7 +232,9 @@ async def voicecheck(client, message):
     text = card('Voice chat check',
                 '\n'.join(lines),
                 '<i>Fix anything marked ❌, then send /play again.</i>')
-    await message.reply_text(
-        text, parse_mode=ParseMode.HTML,
-        reply_markup=Keyboard([[Button('◇ Commands & guide', callback_data='sana_help')]]),
+    from helpers.notifications import send_with_art
+    await send_with_art(
+        message._client, message.chat.id, text,
+        Keyboard([[Button('◇ Commands & guide', callback_data='sana_help')]]),
+        image='assets/sana-voicecheck.png',
     )

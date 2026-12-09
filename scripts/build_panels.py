@@ -183,5 +183,201 @@ def build_lounge():
 
 
 if __name__ == '__main__':
-    for path in (build_start(), build_help(), build_ping(), build_lounge()):
-        print(path)
+    for build in (build_start, build_help, build_ping, build_lounge,
+                  build_now_playing, build_queue, build_voicecheck, build_owner):
+        print(build())
+
+
+# ── Refreshed panels ────────────────────────────────────────────────────
+# The originals were flat text on a card. These add a consistent visual
+# grammar: a status pill that says what the panel is for, a real hierarchy,
+# and the same vinyl/equalizer motifs so every screen feels like one product.
+
+def glow(draw, cx, cy, radius, color, steps=26):
+    """Soft radial glow, drawn as shrinking translucent discs.
+
+    Pillow has no gradient brush, so the falloff is approximated by stacking
+    increasingly opaque discs. Cheap, and it reads as light rather than a
+    solid circle at thumbnail size.
+    """
+    cx, cy, radius = sc(cx), sc(cy), sc(radius)
+    for step in range(steps, 0, -1):
+        frac = step / steps
+        r = int(radius * frac)
+        alpha = int(26 * (1 - frac) ** 2) + 2
+        overlay = Image.new('RGBA', (r * 2, r * 2), (0, 0, 0, 0))
+        odraw = ImageDraw.Draw(overlay)
+        rgb = tuple(int(color.lstrip('#')[i:i + 2], 16) for i in (0, 2, 4))
+        odraw.ellipse((0, 0, r * 2, r * 2), fill=rgb + (alpha,))
+        draw._image.paste(overlay, (cx - r, cy - r), overlay)
+
+
+def status_pill(draw, x, y, text, accent=LIME):
+    """Small dot + label: the 'what am I looking at' marker."""
+    face = font(15, True)
+    tw = face.getlength(text)
+    w = tw + sc(64)
+    h = sc(46)
+    draw.rounded_rectangle((sc(x), sc(y), sc(x) + w, sc(y) + h),
+                           radius=h // 2, fill='#1d1830',
+                           outline=accent, width=sc(2))
+    dot = sc(7)
+    cy = sc(y) + h // 2
+    draw.ellipse((sc(x) + sc(22) - dot, cy - dot,
+                  sc(x) + sc(22) + dot, cy + dot), fill=accent)
+    draw.text((sc(x) + sc(42), sc(y) + h / 2 / S - 11), text, font=face, fill=accent)
+    return w / S
+
+
+def divider(draw, x, y, width, color=BORDER):
+    draw.line((sc(x), sc(y), sc(x + width), sc(y)), fill=color, width=sc(2))
+
+
+def build_now_playing():
+    """The card shown with every track: title slot, played-progress motif."""
+    image, draw = new_canvas()
+    draw._image = image
+    glow(draw, 980, 360, 300, LAVENDER_DARK)
+
+    status_pill(draw, 76, 152, 'NOW PLAYING', LIME)
+    draw.text((sc(72), sc(226)), 'NOW', font=font(66, True), fill=IVORY)
+    draw.text((sc(72), sc(300)), 'PLAYING', font=font(66, True), fill=LAVENDER)
+
+    # Where the track title goes on the real card. Drawn as a placeholder
+    # because the image is cached per-decorative-slot, not per song.
+    draw.rounded_rectangle((sc(76), sc(404), sc(600), sc(430)),
+                           radius=sc(13), fill='#241d38')
+    draw.rounded_rectangle((sc(76), sc(404), sc(392), sc(430)),
+                           radius=sc(13), fill=LIME)
+    draw.text((sc(76), sc(452)), 'SANA X MUSIC  ·  HIGH QUALITY AUDIO',
+              font=font(17), fill=MUTED)
+
+    vinyl(draw, 980, 330, 176)
+    # Playing-state bars under the record.
+    heights = [26, 42, 62, 88, 62, 44, 30, 20]
+    for i, h in enumerate(heights):
+        x = 812 + i * 44
+        color = LIME if i % 2 == 0 else LAVENDER
+        draw.rounded_rectangle((sc(x), sc(560 - h), sc(x + 18), sc(560)),
+                              radius=sc(9), fill=color)
+    pill(draw, 856, 596, 'STREAMING', fill='#211c30', fg=LIME, size=14,
+         pad_x=20, pad_y=8, outline=LAVENDER_DARK)
+    star(draw, 1190, 180, 20, LIME)
+    star(draw, 760, 470, 12, LAVENDER)
+    note(draw, 776, 168, 0.7, LAVENDER)
+    return finish(image, 'sana-playing.png')
+
+
+def build_queue():
+    """Queue view: numbered rows, matching the /queue card layout."""
+    image, draw = new_canvas()
+    draw._image = image
+    glow(draw, 1060, 250, 240, LAVENDER_DARK)
+
+    status_pill(draw, 76, 152, 'QUEUE', LAVENDER)
+    draw.text((sc(72), sc(228)), 'UP NEXT', font=font(80, True), fill=IVORY)
+    draw.text((sc(76), sc(330)), 'Curate the room, one track at a time.',
+              font=font(23), fill=MUTED)
+    divider(draw, 76, 386, 560)
+
+    rows = [('01', 'PLAYING NOW', LIME), ('02', 'UP NEXT', LAVENDER),
+            ('03', 'QUEUED', MUTED), ('04', 'QUEUED', MUTED)]
+    for i, (number, label, accent) in enumerate(rows):
+        y = 414 + i * 60
+        draw.text((sc(78), sc(y)), number, font=font(19, True), fill=accent)
+        draw.rounded_rectangle((sc(130), sc(y + 4), sc(150), sc(y + 8)),
+                               radius=sc(2), fill=accent)
+        draw.text((sc(166), sc(y)), label, font=font(17, True),
+                  fill=IVORY if i < 2 else MUTED)
+        if i < 2:
+            draw.rounded_rectangle((sc(430), sc(y + 4), sc(560), sc(y + 10)),
+                                   radius=sc(3), fill='#2b2540')
+
+    # Big number motif on the right.
+    big = font(190, True)
+    draw.text((sc(1000) - big.getlength('04') / 2, sc(300)), '04',
+              font=big, fill='#1c1730')
+    equalizer_small(draw, 1010, 560, accent=LIME)
+    star(draw, 1188, 168, 18, LIME)
+    return finish(image, 'sana-queue.png')
+
+
+def equalizer_small(draw, cx, base_y, accent=LIME, count=7):
+    heights = [18, 30, 44, 58, 40, 26, 16][:count]
+    total = count * 26
+    for i, h in enumerate(heights):
+        x = cx - total / 2 + i * 26
+        color = accent if i % 2 == 0 else LAVENDER
+        draw.rounded_rectangle((sc(x), sc(base_y - h), sc(x + 12), sc(base_y)),
+                               radius=sc(6), fill=color)
+
+
+def build_voicecheck():
+    """Setup screen: the three checkmarks a room needs before audio plays."""
+    image, draw = new_canvas()
+    draw._image = image
+    glow(draw, 940, 380, 280, LIME)
+
+    status_pill(draw, 76, 152, 'SETUP CHECK', LIME)
+    draw.text((sc(72), sc(228)), 'VOICE', font=font(80, True), fill=IVORY)
+    draw.text((sc(72), sc(314)), 'CHECK', font=font(80, True), fill=LIME)
+    draw.text((sc(76), sc(412)), 'Three things make a room play.',
+              font=font(21), fill=MUTED)
+
+    checks = [('ADMIN RIGHTS', LAVENDER), ('ASSISTANT PRESENT', LIME),
+              ('VOICE CHAT OPEN', LAVENDER)]
+    for i, (label, accent) in enumerate(checks):
+        y = 470 + i * 62
+        draw.ellipse((sc(80), sc(y), sc(120), sc(y + 40)), fill='#211c30',
+                     outline=accent, width=sc(2))
+        draw.line((sc(90), sc(y + 20), sc(97), sc(y + 28)), fill=accent, width=sc(4))
+        draw.line((sc(97), sc(y + 28), sc(111), sc(y + 12)), fill=accent, width=sc(4))
+        draw.text((sc(140), sc(y + 8)), label, font=font(18, True), fill=IVORY)
+
+    # Shield motif.
+    shield = [(1000, 190), (1120, 232), (1120, 350), (1000, 452), (880, 350), (880, 232)]
+    draw.polygon([(sc(x), sc(y)) for x, y in shield], fill='#1a1528',
+                 outline=LAVENDER_DARK)
+    draw.polygon([(sc(x), sc(y)) for x, y in
+                  [(1000, 232), (1092, 264), (1092, 348), (1000, 420),
+                   (908, 348), (908, 264)]], outline=LIME, width=sc(3))
+    draw.line((sc(950), sc(330), sc(985), sc(368)), fill=LIME, width=sc(9))
+    draw.line((sc(985), sc(368), sc(1056), sc(280)), fill=LIME, width=sc(9))
+    star(draw, 1190, 520, 16, LIME)
+    return finish(image, 'sana-voicecheck.png')
+
+
+def build_owner():
+    """Owner desk: the panel behind /stats, /logs and broadcasts."""
+    image, draw = new_canvas()
+    draw._image = image
+    glow(draw, 1000, 300, 260, LIME)
+
+    status_pill(draw, 76, 152, 'OWNER DESK', LIME)
+    draw.text((sc(72), sc(228)), 'THE', font=font(74, True), fill=IVORY)
+    draw.text((sc(72), sc(308)), 'OBSERVATORY', font=font(74, True), fill=LIME)
+    draw.text((sc(76), sc(410)), 'Everything running. In one place.',
+              font=font(22), fill=MUTED)
+
+    stats = [('UPTIME', LAVENDER), ('GROUPS', LIME), ('PLAYS', LAVENDER)]
+    for i, (label, accent) in enumerate(stats):
+        x = 76 + i * 182
+        draw.rounded_rectangle((sc(x), sc(470), sc(x + 158), sc(566)),
+                               radius=sc(18), fill='#1c1730', outline=BORDER,
+                               width=sc(2))
+        draw.rounded_rectangle((sc(x + 18), sc(492), sc(x + 96), sc(500)),
+                               radius=sc(4), fill=accent)
+        draw.rounded_rectangle((sc(x + 18), sc(516), sc(x + 132), sc(524)),
+                               radius=sc(4), fill='#2b2540')
+        draw.text((sc(x + 18), sc(538)), label, font=font(13, True), fill=accent)
+
+    # Crown motif.
+    crown = [(880, 400), (940, 300), (1000, 380), (1060, 300), (1120, 400),
+             (1120, 452), (880, 452)]
+    draw.polygon([(sc(x), sc(y)) for x, y in crown], fill=LIME)
+    draw.rounded_rectangle((sc(884), sc(462), sc(1116), sc(478)),
+                           radius=sc(8), fill=LAVENDER)
+    for cx in (940, 1000, 1060):
+        draw.ellipse((sc(cx - 9), sc(286), sc(cx + 9), sc(304)), fill=LAVENDER)
+    star(draw, 1180, 200, 18, LIME)
+    return finish(image, 'sana-owner.png')

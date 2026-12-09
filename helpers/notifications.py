@@ -104,3 +104,69 @@ async def close_notifications():
         task.cancel()
     if tasks:
         await asyncio.wait(tasks, timeout=1)
+
+
+async def send_with_art(client, chat_id, text, buttons=None, image=None):
+    """Send a card with its artwork in one message.
+
+    One photo message is what a listening room should see, not a text panel
+    followed by a picture. The photo is uploaded once; if the upload or the
+    attach fails, the text card is sent on its own so the command never
+    silently does nothing.
+    """
+    if not image:
+        return await bounded(client.send_message(
+            chat_id, text, parse_mode=ParseMode.HTML, reply_markup=buttons), 10)
+    try:
+        file_id = _photo_ids.get(image)
+        if not file_id:
+            file_id = await bounded(upload_photo(client, chat_id, image), 60)
+            _photo_ids[image] = file_id
+        return await bounded(client.send_photo(
+            chat_id, file_id, caption=text, parse_mode=ParseMode.HTML,
+            reply_markup=buttons), 20)
+    except Exception as exc:
+        if type(exc).__name__ in ('FileReferenceExpired', 'FileReferenceInvalid',
+                                  'MediaEmpty'):
+            _photo_ids.pop(image, None)
+        log.warning('Artwork %s could not be attached (%s); text card only',
+                    image, type(exc).__name__)
+        return await bounded(client.send_message(
+            chat_id, text, parse_mode=ParseMode.HTML, reply_markup=buttons), 10)
+
+
+async def edit_with_art(client, message, text, buttons=None, image=None):
+    """Edit an existing panel, keeping or adding its artwork.
+
+    A message that already has a photo keeps it; a text one gains it. Falling
+    back to a plain edit keeps Refresh buttons working when Telegram refuses
+    the media change.
+    """
+    from pyrogram.errors import MessageNotModified
+    try:
+        if message.photo:
+            return await message.edit_caption(caption=text,
+                                              parse_mode=ParseMode.HTML,
+                                              reply_markup=buttons)
+        if image:
+            file_id = _photo_ids.get(image)
+            if not file_id:
+                file_id = await bounded(upload_photo(client, message.chat.id, image), 60)
+                _photo_ids[image] = file_id
+            return await message.edit_media(
+                InputMediaPhoto(file_id, caption=text, parse_mode=ParseMode.HTML),
+                reply_markup=buttons)
+        return await message.edit_text(text, parse_mode=ParseMode.HTML,
+                                       reply_markup=buttons,
+                                       disable_web_page_preview=True)
+    except MessageNotModified:
+        return message
+    except Exception as exc:
+        log.warning('Panel edit with artwork failed (%s); trying text',
+                    type(exc).__name__)
+        try:
+            return await message.edit_text(text, parse_mode=ParseMode.HTML,
+                                           reply_markup=buttons,
+                                           disable_web_page_preview=True)
+        except MessageNotModified:
+            return message

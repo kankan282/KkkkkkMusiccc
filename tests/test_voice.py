@@ -245,10 +245,13 @@ class VoicecheckNamingTests(unittest.TestCase):
         self.assertIn('8152345678', line)
         self.assertNotIn('None', line)
 
-    def test_fully_unknown_identity_asks_for_a_restart(self):
-        line = self.module._admin_line('Assistant', 'not_a_member', 'invite')
-        self.assertIn('Restart the bot', line)
+    def test_unnamed_account_points_at_the_permission_not_a_login(self):
+        # The playback account is not named in group output, so the fix has to
+        # describe a permission the owner can grant instead of an identity.
+        line = self.module._admin_line('Playback account', 'not_a_member', 'invite')
+        self.assertIn('Invite Users', line)
         self.assertNotIn('None', line)
+        self.assertNotIn('Restart the bot', line)
 
     def test_unverifiable_membership_never_says_add_the_account(self):
         # The reported bug: an account already in the group was told to join.

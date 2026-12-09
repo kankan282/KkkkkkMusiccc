@@ -6,11 +6,14 @@ from pyrogram import filters
 from pyrogram.enums import ParseMode
 from core.clients import bot, voice
 from helpers.queue import queues, stop_playback, chat_locks, repeat_modes
-from helpers.player import advance, is_dj, queue_text
+from helpers.player import advance, is_dj, queue_text, now_playing
 
 async def action(client, chat_id, user, command, args):
-    if command in ('queue', 'now'):
-        return queue_text(chat_id) if command == 'queue' else (f"Now playing: {queues[chat_id][0]['title']}" if queues.get(chat_id) else 'Nothing is playing.')
+    if command == 'now':
+        _, detail = now_playing(chat_id)
+        return detail
+    if command == 'queue':
+        return queue_text(chat_id)
     if not await is_dj(client, chat_id, user):
         return 'Only group admins can change playback or edit the queue.'
     async with chat_locks[chat_id]:
@@ -58,19 +61,38 @@ async def action(client, chat_id, user, command, args):
 
 @bot.on_message(filters.command(['pause','resume','skip','next','stop','end','queue','now','shuffle','repeat','remove','move','clearqueue']) & filters.group)
 async def player_command(client, message):
+    command = message.command[0].lower()
     try:
-        text = await action(client, message.chat.id, message.from_user, message.command[0].lower(), message.command[1:])
+        text = await action(client, message.chat.id, message.from_user, command, message.command[1:])
     except Exception:
         text = 'Unable to update playback. Check the voice chat and bot permissions.'
-    await message.reply_text(card('At your service, Boss' if is_owner(message.from_user) else 'The listening room', '<blockquote>' + escape(text[:3200]) + '</blockquote>', owner_note(message.from_user)), parse_mode=ParseMode.HTML)
+    card_text = card('At your service, Boss' if is_owner(message.from_user) else 'The listening room',
+                     '<blockquote>' + escape(text[:3200]) + '</blockquote>',
+                     owner_note(message.from_user))
+    # The two read-only views get artwork: they are screens, not replies.
+    image = {'now': 'assets/sana-playing.png', 'queue': 'assets/sana-queue.png'}.get(command)
+    if image:
+        from helpers.notifications import send_with_art
+        return await send_with_art(client, message.chat.id, card_text,
+                                   image=image)
+    await message.reply_text(card_text, parse_mode=ParseMode.HTML)
 
 @bot.on_callback_query(filters.regex(r'^music_(pause|resume|skip|stop|queue)$'))
 async def player_button(client, query):
     if not query.message:
         return await query.answer('This control is unavailable.', show_alert=True)
     await query.answer()
+    command = query.data[6:]
     try:
-        text = await action(client, query.message.chat.id, query.from_user, query.data[6:], [])
+        text = await action(client, query.message.chat.id, query.from_user, command, [])
     except Exception:
         text = 'Unable to update playback. Check the voice chat and bot permissions.'
-    await query.message.reply_text(card('At your service, Boss' if is_owner(query.from_user) else 'The listening room', '<blockquote>' + escape(text[:3200]) + '</blockquote>', owner_note(query.from_user)), parse_mode=ParseMode.HTML)
+    card_text = card('At your service, Boss' if is_owner(query.from_user) else 'The listening room',
+                     '<blockquote>' + escape(text[:3200]) + '</blockquote>',
+                     owner_note(query.from_user))
+    image = {'queue': 'assets/sana-queue.png'}.get(command)
+    if image:
+        from helpers.notifications import send_with_art
+        return await send_with_art(client, query.message.chat.id, card_text,
+                                   image=image)
+    await query.message.reply_text(card_text, parse_mode=ParseMode.HTML)

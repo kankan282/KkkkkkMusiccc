@@ -95,10 +95,35 @@ async def _announce_end(chat_id, text):
 
 
 def queue_text(chat_id):
+    """The queue as plain lines, used where a card is not appropriate."""
     queue = queues.get(chat_id, [])
     if not queue:
         return "The queue is empty. Use /play followed by a song name."
     lines = [f"Now playing: {queue[0]['title']} ({queue[0]['duration']})"]
-    lines += [f"{i}. {t['title'][:100]} ({t['duration']})" for i, t in enumerate(queue[1:21], 1)]
-    lines.append(f"\n{len(queue)-1} tracks waiting. Use /remove <position> or /move <from> <to>.")
+    lines += [f"{i}. {t['title'][:100]} ({t['duration']})"
+              for i, t in enumerate(queue[1:21], 1)]
+    lines.append(f"\n{len(queue)-1} tracks waiting. "
+                 "Use /remove <position> or /move <from> <to>.")
     return "\n".join(lines)
+
+
+def now_playing(chat_id):
+    """Rich detail for the current track, for the /now card.
+
+    The card used to be one line of text. It now reports the same facts a
+    listener actually asks about: how long the track is, who requested it, and
+    how much is left in the queue.
+    """
+    queue = queues.get(chat_id, [])
+    if not queue:
+        return None, "Nothing is playing right now. Use /play to set the mood."
+    track = queue[0]
+    waiting = max(len(queue) - 1, 0)
+    detail = [f"<b>{track['title'][:150]}</b>"]
+    bits = [str(track.get('duration') or '--:--')]
+    if track.get('requested_by'):
+        bits.append(f"requested by {track['requested_by'][:60]}")
+    detail.append(' · '.join(bits))
+    detail.append(f"{waiting} track{'s' if waiting != 1 else ''} waiting"
+                  if waiting else 'Nothing queued after this')
+    return track, '\n'.join(detail)

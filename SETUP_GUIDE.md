@@ -7,7 +7,7 @@ Yeh repo ab **100% SANA X MUSIC** hai — saare bot files repo ke **root (`/`)**
 - **Railway Variables mein daalne hain:** `BOT_TOKEN`, `API_HASH`, `MONGO_URL`, `STRING_SESSION`
 - **STRING_SESSION:** Tumhara session **Telethon (DC 5)** format ka tha — ab `helpers/session_convert.py` startup par use **auto-convert** kar lega, toh tum apna Telethon string jaisa hai waisa hi Variable mein daal sakte ho (Pyrogram bhi chalega).
 - **MONGO_URL:** Atlas ke `<password>` placeholder ke `< >` hata kar password likhna.
-- **Music Source:** YouTube MP3 downloader API — `DOWNLOADER_API_URL` set karna zaroori hai (Railway Variables mein).
+- **Music Source:** YouTube MP3 downloader API — `DOWNLOADER_API_URL` ka default `config.py` mein hai, Railway variable sirf override ke liye (optional).
 
 ---
 
@@ -34,12 +34,37 @@ All systems ready · SANA X MUSIC
 
 ## 🎵 Telegram Group mein use karo
 1. Bot ko group mein add karo aur **Admin** banao with:
-   - **Invite Users via Link** (assistant auto-join ke liye — required)
+   - **Invite Users via Link** (playback account auto-join ke liye — required)
    - **Manage Voice Chats** (VC auto-start ke liye)
 2. Group ka **Voice Chat start** karo aur bhejo:
    ```text
    /play kesariya
    ```
+
+---
+
+## ⚠️ Playback account kyun zaroori hai (yeh code ki limitation nahi hai)
+
+```
+Bot account  →  VC join nahi kar sakta   ❌  (Telegram platform rule)
+User account →  VC join kar sakta hai    ✅  (STRING_SESSION)
+```
+
+Telegram ka **Bot API voice chat ka koi surface hi nahi deta**. Bot token se group call me
+join karna possible nahi — yeh har VC music bot ke saath same hai, PyTgCalls/BotFather/koi
+library isse change nahi kar sakti.
+
+Isliye ek **spare Telegram account** `STRING_SESSION` ke through VC me baithta hai aur audio
+stream karta hai. Bot commands sunta hai, wo account gaana bajata hai.
+
+**Kya mila tumhe (jo pehle nahi tha):**
+- Account ka naam/ID ab **group chat me kabhi nahi** dikhta
+- `/voicecheck` sirf batata hai configured hai ya nahi — identity nahi
+- Auto-join: bot khud invite link banata hai, koi manual add nahi
+
+**Ye account chahiye kyunki bina uske gaana baj hi nahi sakta** — Telegram ka rule hai,
+hamara design nahi. Agar BotFather kabhi yeh feature de de, to server-side code unhe follow
+karega.
 
 ### `@BotFather` → `/setcommands` ke liye paste karo:
 ```text
@@ -67,7 +92,7 @@ help - Open commands guide
 
 ## 🛠 Troubleshooting (Railway logs)
 - **`AuthKeyUnregistered` / `SessionRevoked`:** Session expire/revoke ho chuka hai — PC/Termux mein `python genstring.py` chala kar naya session `config.py` mein daalo.
-- **Assistant join nahi ho raha:** Group mein bot ko **Invite Users** admin permission do.
+- **Playback account join nahi ho raha:** Group mein bot ko **Invite Users** admin permission do. `/voicecheck` bhejo — exact fix dikha dega.
 - **`AuthenticationFailed` (MongoDB):** MongoDB Atlas password `kankan28` hi hai na check karo (agar password mein sach mein `< >` ya `@ # /` hain toh URL-encode karna hoga). Atlas → Network Access mein `0.0.0.0/0` allow hona chahiye.
 - **`ConfigurationError` (Pyrogram API_ID):** Session jis account ka hai woh valid hona chahiye; agar Telegram ne session reset kiya ho toh naya banao.
 
