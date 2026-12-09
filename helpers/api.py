@@ -17,6 +17,7 @@ import re
 
 from config import Config
 from helpers.errors import MusicError
+from helpers.downloaders import parse_endpoints
 from helpers.nexray import NexrayProvider, video_id
 
 log = logging.getLogger(__name__)
@@ -54,17 +55,22 @@ def provider():
         return None
     if _provider is None:
         try:
+            override = getattr(Config, 'DOWNLOADER_API_URLS', '') or ''
+            endpoints = parse_endpoints(override) if override else None
             _provider = NexrayProvider(
                 directory='downloads',
                 quality=Config.MUSIC_QUALITY,
                 max_mb=Config.MAX_DOWNLOAD_MB,
                 base_url=getattr(Config, 'DOWNLOADER_API_URL', '') or '',
                 api_key=getattr(Config, 'DOWNLOADER_API_KEY', '') or '',
+                endpoints=endpoints,
             )
-            if _provider.configured():
-                log.info('Music downloader API configured')
-            else:
-                log.warning('DOWNLOADER_API_URL is empty; playback cannot start')
+            # A stand-in provider in tests has no endpoints; the log line is
+            # diagnostics, so it must never be the reason startup fails.
+            endpoints = getattr(_provider, 'endpoints', None) or []
+            names = ', '.join(getattr(e, 'name', '?') for e in endpoints[:4])
+            log.info('Music downloaders ready (%s endpoints: %s%s)',
+                     len(endpoints), names, '…' if len(endpoints) > 4 else '')
         except Exception as exc:  # pragma: no cover - depends on the image
             log.warning('Music downloader unavailable (%s)', type(exc).__name__)
             return None

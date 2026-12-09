@@ -7,7 +7,7 @@ Yeh repo ab **100% SANA X MUSIC** hai — saare bot files repo ke **root (`/`)**
 - **Railway Variables mein daalne hain:** `BOT_TOKEN`, `API_HASH`, `MONGO_URL`, `STRING_SESSION`
 - **STRING_SESSION:** Tumhara session **Telethon (DC 5)** format ka tha — ab `helpers/session_convert.py` startup par use **auto-convert** kar lega, toh tum apna Telethon string jaisa hai waisa hi Variable mein daal sakte ho (Pyrogram bhi chalega).
 - **MONGO_URL:** Atlas ke `<password>` placeholder ke `< >` hata kar password likhna.
-- **Music Source:** YouTube MP3 downloader API — `DOWNLOADER_API_URL` ka default `config.py` mein hai, Railway variable sirf override ke liye (optional).
+- **Music Source:** YouTube MP3 downloader APIs — `helpers/downloaders.py` mein ek list hai (ek se zyada host), bot inko order mein try karta hai aur jo host jawab na de use kuch der skip karta hai. Isliye ek host down hone par playback band nahi hota. Apna instance chahiye to `DOWNLOADER_API_URL` (sabse pehle try hoga) ya `DOWNLOADER_API_URLS` set karo — dono optional hain.
 
 ---
 

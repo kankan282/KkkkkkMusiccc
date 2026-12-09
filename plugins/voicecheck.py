@@ -25,31 +25,40 @@ QUESTION = '❓'
 def _source_lines():
     """Describe exactly where this deployment's audio comes from.
 
-    Search and download both go through the downloader API now. yt-dlp is a
+    Search and download both go through the downloader API. yt-dlp is a
     local fallback for search only, so a blocked host does not stop /play
     from finding the song.
+
+    "Configured" was true on the broken deployment too: the address existed,
+    it just could not be reached. So the line reports which endpoint last
+    answered and how many are waiting behind it, never a stale error.
     """
     lines = []
 
-    # The downloader API does both jobs. Its base URL stays out of the card.
+    # The downloader addresses stay out of the card; only an endpoint's
+    # short name is ever shown.
     try:
         from helpers.api import provider as music_provider, is_configured
         client = music_provider()
         if client is None:
-            lines.append(f'{BROKEN} Music API: failed to start. Check the startup logs.')
+            lines.append(f'{BROKEN} Audio download: failed to start. '
+                         'Check the startup logs.')
         elif not is_configured():
-            lines.append(f'{BROKEN} Music API: no address configured. '
-                         'Set DOWNLOADER_API_URL, then redeploy.')
+            lines.append(f'{BROKEN} Audio download: no endpoint worked. '
+                         'Set DOWNLOADER_API_URLS, then redeploy.')
         else:
-            last = getattr(client, '_last_error', '') or ''
-            if last:
-                lines.append(f'{QUESTION} Music API: configured, last error was — {last}')
+            total = len(getattr(client, 'endpoints', ()) or ())
+            named = getattr(client, '_active', None)
+            if named:
+                lines.append(f'{READY} Audio download: {named} answered, '
+                             f'fallbacks ready ({total} endpoints)')
             else:
-                lines.append(f'{READY} Music API: search and download configured')
-                lines.append(f'{READY} Requests are bounded — search 20s, '
-                             'track 30s, download 120s')
+                lines.append(f'{READY} Audio download: {total} endpoints, '
+                             'tried in order')
+            lines.append(f'{READY} Requests are bounded — search 20s, '
+                         'track 30s, download 120s')
     except Exception:
-        lines.append(f'{QUESTION} Music API: could not be determined')
+        lines.append(f'{QUESTION} Audio download: could not be determined')
 
     # yt-dlp is only a search fallback, so a missing one is not fatal.
     try:
