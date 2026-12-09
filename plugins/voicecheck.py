@@ -25,26 +25,41 @@ QUESTION = '❓'
 def _source_lines():
     """Describe exactly where this deployment's audio comes from.
 
-    Two independent things have to be true for a song to play, and they fail
-    for different reasons, so they are reported separately:
-
-    * ``yt-dlp`` finds the song (flat YouTube search, metadata only)
-    * the downloader API turns the chosen video into an MP3
+    Search and download both go through the downloader API now. yt-dlp is a
+    local fallback for search only, so a blocked host does not stop /play
+    from finding the song.
     """
     lines = []
 
+    # The downloader API does both jobs. Its base URL stays out of the card.
+    try:
+        from helpers.api import provider as music_provider, is_configured
+        client = music_provider()
+        if client is None:
+            lines.append(f'{BROKEN} Music API: failed to start. Check the startup logs.')
+        elif not is_configured():
+            lines.append(f'{BROKEN} Music API: no address configured. '
+                         'Set DOWNLOADER_API_URL, then redeploy.')
+        else:
+            last = getattr(client, '_last_error', '') or ''
+            if last:
+                lines.append(f'{QUESTION} Music API: configured, last error was — {last}')
+            else:
+                lines.append(f'{READY} Music API: search and download configured')
+                lines.append(f'{READY} Requests are bounded — search 20s, '
+                             'track 30s, download 120s')
+    except Exception:
+        lines.append(f'{QUESTION} Music API: could not be determined')
+
+    # yt-dlp is only a search fallback, so a missing one is not fatal.
     try:
         import yt_dlp
         version = yt_dlp.version.__version__
     except Exception:
         version = None
-
     if version:
         runtime = None
         try:
-            from helpers import nexray
-            # Report the JS runtime the search path would get; it lives in
-            # yt-dlp, so ask yt-dlp directly instead of importing a provider.
             from yt_dlp.globals import supported_js_runtimes
             for _, runtime_cls in supported_js_runtimes.value.items():
                 info = getattr(runtime_cls(path=None), 'info', None)
@@ -56,38 +71,13 @@ def _source_lines():
         detail = f'yt-dlp {version}'
         if runtime:
             detail += f' · JS {runtime}'
-        lines.append(f'{READY} Song search: {detail}')
-        if not runtime:
-            lines.append('<i>No JavaScript runtime — some searches return '
-                         'nothing. Redeploy so the image installs Deno.</i>')
+        lines.append(f'{QUESTION if not runtime else READY} Search fallback: {detail}')
     else:
-        lines.append(f'{BROKEN} Song search: yt-dlp is missing. Names will not '
-                     'resolve — paste a YouTube link instead.')
+        lines.append(f'{QUESTION} Search fallback: yt-dlp missing — the API '
+                     'still searches, so names keep working.')
 
-    # The downloader API. Its base URL is deliberately not printed: it is
-    # configuration, and a diagnostic card is not the place for it.
-    try:
-        from helpers.api import provider as music_provider, is_configured
-        client = music_provider()
-        if client is None:
-            lines.append(f'{BROKEN} Audio download: the music downloader failed '
-                         'to start. Check the startup logs.')
-        elif not is_configured():
-            lines.append(f'{BROKEN} Audio download: no downloader API is '
-                         'configured. Set DOWNLOADER_API_URL in the deployment '
-                         'variables, then redeploy.')
-        else:
-            last = getattr(client, '_last_error', '') or ''
-            if last:
-                lines.append(f'{QUESTION} Audio download: configured, last '
-                             f'error was — {last}')
-            else:
-                lines.append(f'{READY} Audio download: downloader API configured')
-    except Exception:
-        lines.append(f'{QUESTION} Audio download: could not be determined')
-
-    # ffmpeg/ffprobe are what verify a file really is playable audio before it
-    # reaches the voice chat.
+    # ffmpeg/ffprobe verify a file really is playable audio before it reaches
+    # the voice chat.
     import shutil
     missing = [tool for tool in ('ffmpeg', 'ffprobe') if not shutil.which(tool)]
     if missing:

@@ -78,7 +78,21 @@ def watch_url(identifier):
 
 
 def _seconds(value):
-    """Coerce whatever a listing reports as duration into whole seconds."""
+    """Coerce whatever a listing reports as duration into whole seconds.
+
+    Search APIs are inconsistent here: a number, a numeric string, or a
+    "3:46" clock. Dropping the clock form made every result look zero-length,
+    which then looked like a broken track rather than a parsed one.
+    """
+    if isinstance(value, str) and ':' in value:
+        parts = value.strip().split(':')
+        try:
+            total = 0
+            for part in parts:
+                total = total * 60 + int(float(part or 0))
+        except (TypeError, ValueError):
+            return 0
+        return total if total > 0 else 0
     try:
         seconds = float(value)
     except (TypeError, ValueError):
@@ -95,7 +109,8 @@ class NexrayProvider:
     source_name = 'nexray'
 
     def __init__(self, directory='downloads', quality=320, max_mb=40,
-                 base_url='', api_key='', timeout=40, timeout_download=120):
+                 base_url='', api_key='', timeout=40, timeout_download=120,
+                 search_timeout=20, link_timeout=30):
         self.directory = Path(directory)
         self.quality = quality
         self.max_bytes = max_mb * 1024 * 1024
@@ -103,6 +118,9 @@ class NexrayProvider:
         self.api_key = api_key or ''
         self.timeout = timeout
         self.timeout_download = timeout_download
+        # Package-level so a test can shrink them instead of waiting.
+        self.search_timeout = search_timeout
+        self.link_timeout = link_timeout
         self.session = None
         self.download_lock = asyncio.Semaphore(2)
         self.inflight = {}
@@ -152,6 +170,18 @@ class NexrayProvider:
         # read as another query parameter by the downloader.
         endpoint = f'{self.base_url}/downloader/ytmp3?url=' + quote(
             watch_url(identifier), safe='')
+        try:
+            # The session timeout covers connect+read, but an instance that
+            # accepts and then trickles needs an outer bound too.
+            return await asyncio.wait_for(self._link_once(session, endpoint,
+                                                          identifier),
+                                          timeout=self.link_timeout)
+        except asyncio.TimeoutError as exc:
+            self._down_until = time.monotonic() + 20
+            raise self._unavailable(
+                'The music downloader did not answer in time. Try again in a moment.') from exc
+
+    async def _link_once(self, session, endpoint, identifier):
         try:
             async with session.get(endpoint) as response:
                 if response.status == 429:
@@ -237,16 +267,128 @@ class NexrayProvider:
     async def search(self, query, limit=5, strict=False):
         """Find candidate videos for a name.
 
-        The downloader API returns an MP3 for a video it is given; it has no
-        search of its own, so ids come from yt-dlp's flat search, which fetches
-        metadata only.
+        The downloader API searches YouTube itself, which is the whole point:
+        yt-dlp searching from this host hits the exact block the API exists to
+        get around. The old order had it backwards — search went through
+        yt-dlp first, so a blocked host hung on "searching…" forever and never
+        reached the API at all.
+
+        Order is now the API, then yt-dlp only as a fallback for the case
+        where the API's search endpoint is down but its download endpoint
+        works.
         """
         query = (query or '').strip()
         if not query or len(query) > 300:
             raise MusicError('Enter a song or artist name (up to 300 characters).')
-        return await asyncio.to_thread(self._search_blocking, query, limit)
+
+        errors = []
+        try:
+            found = await asyncio.wait_for(
+                self._search_api(query, limit), timeout=self.search_timeout)
+            if found:
+                return found
+        except asyncio.TimeoutError:
+            log.warning('API search timed out for %r', query)
+            errors.append(MusicError(
+                'Search is slow right now. Try again, or paste a YouTube link.'))
+        except MusicError as exc:
+            errors.append(exc)
+        except Exception as exc:
+            log.warning('API search failed for %r (%s)', query, type(exc).__name__)
+            errors.append(MusicError('Search is unavailable right now.'))
+
+        # Backup: local extraction. Bounded, because an unbounded yt-dlp call
+        # on a blocked host is exactly what made /play look frozen.
+        try:
+            found = await asyncio.wait_for(
+                asyncio.to_thread(self._search_blocking, query, limit),
+                timeout=25)
+            if found:
+                log.info('Search served by the local extractor for %r', query)
+                return found
+        except asyncio.TimeoutError:
+            log.warning('Local search timed out for %r', query)
+        except MusicError as exc:
+            errors.append(exc)
+        except Exception as exc:
+            log.warning('Local search failed for %r (%s)', query, type(exc).__name__)
+
+        if errors:
+            raise errors[0]
+        raise MusicError(
+            f'No song matched “{query[:60]}”. Try “song name artist”, '
+            'or paste a YouTube link.')
+
+    async def _search_api(self, query, limit):
+        """GET /search/youtube?q=... and map the documented result list."""
+        if not self.configured():
+            raise self._unavailable(
+                'The music downloader is not configured, so songs cannot be found.')
+        session = await self.http()
+        endpoint = f'{self.base_url}/search/youtube?q={quote(query)}'
+        try:
+            async with session.get(endpoint) as response:
+                if response.status != 200:
+                    raise self._unavailable(
+                        'The music downloader cannot search right now. '
+                        'Try again in a moment.')
+                data = await response.json(content_type=None)
+        except MusicError:
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise self._unavailable(
+                'Could not reach the music downloader. Try again in a moment.') from exc
+        except ValueError as exc:
+            raise self._unavailable(
+                'The music downloader returned an unreadable search answer.') from exc
+
+        if not isinstance(data, dict):
+            raise self._unavailable('The music downloader returned no search results.')
+        if data.get('status') is False:
+            reason = str(data.get('error') or data.get('message') or '')
+            raise self._unavailable(
+                f'The music downloader could not search{": " + reason[:80] if reason else "."}')
+
+        payload = data.get('result')
+        if payload is None:
+            payload = data.get('data')
+        if payload is None:
+            payload = data
+        if isinstance(payload, dict):
+            payload = payload.get('results') or payload.get('items') or payload.get('videos')
+        if not isinstance(payload, list):
+            return []
+
+        tracks = []
+        for entry in payload:
+            if not isinstance(entry, dict):
+                continue
+            identifier = video_id(entry.get('id')) or video_id(
+                entry.get('url') or entry.get('link') or '')
+            if not identifier:
+                continue
+            thumbnail = (entry.get('thumbnail') or entry.get('image_url')
+                         or entry.get('thumbnailUrl') or '')
+            if not thumbnail:
+                thumbnail = f'https://i.ytimg.com/vi/{identifier}/hqdefault.jpg'
+            tracks.append({
+                'id': identifier,
+                'title': clean_title(entry.get('title') or entry.get('name')),
+                'artist': (entry.get('channel') or entry.get('author')
+                           or entry.get('uploader') or ''),
+                'duration': _seconds(entry.get('seconds') or entry.get('duration')),
+                'album': '', 'year': '',
+                'play_count': entry.get('views'),
+                'link': watch_url(identifier),
+                'thumbnail': str(thumbnail),
+                'quality': self.quality,
+                'source': self.source_name,
+            })
+        log.info('API search found %s results for %r', len(tracks), query)
+        return tracks[:limit]
 
     def _search_blocking(self, query, limit):
+        """Local fallback: yt-dlp flat search. Metadata only, never a download."""
         try:
             import yt_dlp
         except Exception as exc:  # pragma: no cover - depends on the image
@@ -260,16 +402,12 @@ class NexrayProvider:
             'noprogress': True,
             'no_color': True,
             'noplaylist': True,
-            'socket_timeout': 20,
-            'retries': 2,
+            'socket_timeout': 15,
+            'retries': 1,
             'extractor_retries': 1,
             'cachedir': '/tmp/yt-dlp-cache',
-            # Flat extraction returns the result list without visiting each
-            # video: much faster, and enough to render a picker.
             'extract_flat': 'in_playlist',
             'skip_download': True,
-            # Never pin a player client. yt-dlp chooses a working default, and
-            # pinning one that needs a PO token is what made every request 403.
             'extractor_args': {'youtube': {'player_client': ['default']}},
             'http_headers': {'Accept-Language': 'en-US,en;q=0.9'},
         }
@@ -279,7 +417,7 @@ class NexrayProvider:
                                         download=False)
                 info = ydl.sanitize_info(info) or {}
         except Exception as exc:
-            log.warning('Search failed for %r (%s)', query, type(exc).__name__)
+            log.warning('Local search failed for %r (%s)', query, type(exc).__name__)
             raise MusicError(
                 'Search is unavailable right now. Paste a YouTube link, '
                 'or try again in a moment.') from exc

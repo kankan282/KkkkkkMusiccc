@@ -27,14 +27,14 @@ async def main():
     query = ' '.join(sys.argv[1:]).strip() or 'kesariya arjit singh'
 
     print(f'quality target : {Config.MUSIC_QUALITY} kbps')
-    try:
-        import yt_dlp
-        print(f'yt-dlp         : {yt_dlp.version.__version__}')
-    except Exception:
-        print('yt-dlp         : MISSING (names will not resolve)')
     print('downloader API : ' +
           ('configured' if getattr(Config, 'DOWNLOADER_API_URL', '') else
            'NOT CONFIGURED — set DOWNLOADER_API_URL'))
+    try:
+        import yt_dlp
+        print(f'yt-dlp fallback: {yt_dlp.version.__version__}')
+    except Exception:
+        print('yt-dlp fallback: missing (API search still works)')
     print('ffmpeg/ffprobe : ' +
           ('ok' if all(shutil.which(t) for t in ('ffmpeg', 'ffprobe')) else 'missing'))
     print()

@@ -11,6 +11,7 @@ way, and in practice the request died at whichever one was tried last. One
 source with one failure message is easier to operate and honest about what it
 can do.
 """
+import asyncio
 import logging
 import re
 
@@ -207,10 +208,19 @@ async def _first_playable(query, limit=5):
     One video being private, region-locked or silent used to fail the whole
     request even though the next search hit was perfect. Trying a few is what
     turns "could not open that video" into a song.
+
+    The search is bounded: a provider that never answers must not leave /play
+    stuck on "searching…" with nothing to report.
     """
     client = provider()
     errors = []
-    found = await client.search(query, limit)
+    try:
+        found = await asyncio.wait_for(client.search(query, limit), timeout=45)
+    except asyncio.TimeoutError:
+        raise MusicError(
+            'Search took too long. Try again, or paste a YouTube link.')
+    except MusicError:
+        raise
     if not found:
         raise MusicError(
             f'No song matched “{query[:60]}”. Try “song name artist”, '
@@ -232,7 +242,10 @@ async def search_songs(query, limit=5):
         raise MusicError(
             'The music downloader is not available in this deployment. '
             'Check the startup logs.')
-    return await client.search(query, limit)
+    try:
+        return await asyncio.wait_for(client.search(query, limit), timeout=45)
+    except asyncio.TimeoutError:
+        raise MusicError('Search took too long. Try again, or paste a YouTube link.')
 
 
 def looks_like_link(text):
